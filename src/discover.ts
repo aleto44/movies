@@ -16,7 +16,7 @@ import { tx } from './db.ts';
 import type { Tmdb } from './tmdb.ts';
 import { pool } from './tmdb.ts';
 import type { Ctx } from './ops.ts';
-import { Bad, today, titleFor } from './ops.ts';
+import { Bad, today, titleFor, create } from './ops.ts';
 
 export const BATCH = 20;
 export type Kind = 'movie' | 'tv';
@@ -350,6 +350,16 @@ export class Discover {
       }
     });
     return { link };
+  }
+
+  // Long-press "want to watch": onto my watchlist (or Together's), not watched. Not a Discover answer: left in a batch it
+  // still counts as not seen, which it is.
+  async want(c: Ctx, kind: Kind, movieId: number, together: boolean): Promise<{ link?: number; already?: boolean }> {
+    const m = await this.movie(kind, movieId);
+    if (this.record(c.me.id, kind).has(movieId)) return { already: true };
+    const r = create(c, { list: K[kind].list, title: m.title, to: together ? '' : c.me.name,
+      tmdb: { type: kind, id: m.id, year: m.year ? String(m.year) : '', poster: m.poster || '' } });
+    return { link: r.link };
   }
 }
 

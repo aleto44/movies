@@ -48,6 +48,19 @@ test('a batch is 20 unseen movies, and marking one seen puts it on my list as wa
   assert.equal(allLists(db).movies.length, 0);
 });
 
+test('press and hold: "add to watchlist" puts it on my list (or Together) unwatched, only once', async () => {
+  const { db, ps: [ann], d, ctx } = setup(2);
+  const [a, b] = (await d.state(ann, 'movie')).movies;
+  assert.ok(!(await d.want(ctx(ann), 'movie', a.id, false)).already);
+  assert.ok(!(await d.want(ctx(ann), 'movie', b.id, true)).already);
+  assert.ok((await d.want(ctx(ann), 'movie', a.id, true)).already);
+  const ms = allLists(db).movies;
+  assert.equal(ms.length, 2);
+  const ea = ms.find((x) => x.tmdb === `movie/${a.id}`)!, eb = ms.find((x) => x.tmdb === `movie/${b.id}`)!;
+  assert.equal(ea.to, 'Ann'); assert.ok(!ea.wq); assert.equal(eb.to, '');
+  assert.equal(d.card(ann.id, 'movie', await d.movie('movie', a.id)).onList, 'list');
+});
+
 test('next batch: the untapped ones are skipped and never come back; each person has their own batches', async () => {
   const { ps: [ann, ben], d, ctx } = setup();
   const first = await d.state(ann, 'movie');

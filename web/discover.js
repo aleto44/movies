@@ -32,7 +32,9 @@ const STYLE = `
   .hint { color: var(--dim); font-size: 14px; line-height: 1.4; padding: 4px 16px 10px; margin: 0; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 10px; padding: 0 12px; }
   @media (min-width: 600px) { .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } }
-  .tile { position: relative; cursor: pointer; user-select: none; -webkit-user-select: none; }
+  .tile { position: relative; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .tile img { -webkit-touch-callout: none; pointer-events: none; }
+  .tile.held .poster { transform: scale(.94); }
   .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--panel);
     outline: 3px solid transparent; transition: outline-color .15s, transform .1s; }
   .tile:active .poster { transform: scale(.97); }
@@ -83,6 +85,12 @@ const STYLE = `
   .row button { flex: 1; border-radius: 12px; padding: 13px 8px; font: inherit; font-size: 15px; font-weight: 650; border: 1px solid var(--line);
     background: transparent; color: var(--text); cursor: pointer; }
   .row button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .acts { display: grid; gap: 8px; margin-top: 16px; }
+  .acts button { border-radius: 12px; padding: 14px; font: inherit; font-size: 16px; font-weight: 650; border: 1px solid var(--line);
+    background: transparent; color: var(--text); cursor: pointer; text-align: left; }
+  .acts button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .acts button:disabled { opacity: .55; }
+  .acts .cancel { text-align: center; color: var(--dim); }
   .toast { position: fixed; left: 50%; bottom: calc(100px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30;
     background: #000; color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.on { opacity: .9; }
@@ -112,6 +120,8 @@ class MvDiscover extends HTMLElement {
       <div class="sheet" id="sheet"><div class="head"><img id="sh-img" alt=""><div><h2 id="sh-title"></h2><div class="y" id="sh-year"></div></div></div>
         <div class="q">Your rating (optional) · left half of a star = ½</div><div class="stars" id="stars"></div><div class="val" id="val"></div>
         <div class="row"><button id="sh-undo">Not ${w.seen}</button><button class="primary" id="sh-done">Done</button></div></div>
+      <div class="sheet" id="menu"><div class="head"><img id="mn-img" alt=""><div><h2 id="mn-title"></h2><div class="y" id="mn-year"></div></div></div>
+        <div class="acts" id="acts"></div></div>
       <div class="toast" id="toast"></div>`;
     this.$ = (s) => root.querySelector(s);
     this.tab = 'pick'; this.batch = null; this.movies = []; this.byId = new Map(); this.counts = {}; this.term = '';
@@ -119,6 +129,8 @@ class MvDiscover extends HTMLElement {
     root.querySelector('.kinds').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b && !b.classList.contains('on')) window.mvGo?.(b.dataset.kind); });
     this.$('#next').onclick = () => this.next();
     this.$('#main').addEventListener('click', (e) => this.tap(e));
+    this.holdable();
+    this.$('#acts').addEventListener('click', (e) => this.act(e));
     this.$('#back').onclick = () => this.closeSheet();
     this.$('#sh-done').onclick = () => this.closeSheet();
     this.$('#sh-undo').onclick = () => this.unsee();
@@ -170,7 +182,7 @@ class MvDiscover extends HTMLElement {
       this.batch = d.batch; this.movies = d.movies; this.setCounts(d.counts);
     }
     if (this.tab !== 'pick') return;
-    this.$('#main').innerHTML = `<p class="hint">Tap every ${this.w.one} you’ve ${this.w.seen}; rate it if you like. Anything you don’t tap counts as not ${this.w.seen} and won’t come back.</p>
+    this.$('#main').innerHTML = `<p class="hint">Tap every ${this.w.one} you’ve ${this.w.seen}; rate it if you like. Anything you don’t tap counts as not ${this.w.seen} and won’t come back. Want to watch one? Press and hold it.</p>
       <div class="grid">${this.movies.map((m) => this.tile(m)).join('')}</div>`;
     this.setCounts();
   }
@@ -209,7 +221,68 @@ class MvDiscover extends HTMLElement {
       ? `<p class="hint">Everything you’ve marked here, newest first. Tap one to change its rating or take it back.</p><div class="grid">${d.movies.map((m) => this.tile(m)).join('')}</div>`
       : `<div class="empty">Nothing yet. ${this.w.Many} you tap in Pick or Search show up here.</div>`;
   }
+  // Press and hold a poster (or right-click it) for "add to watchlist". The tap that ends a hold doesn't count as a tap.
+  holdable() {
+    const main = this.$('#main');
+    let timer = 0, x = 0, y = 0, el = null;
+    const stop = () => { clearTimeout(timer); timer = 0; el?.classList.remove('held'); el = null; };
+    main.addEventListener('pointerdown', (e) => {
+      this.held = false; stop();
+      el = e.target.closest('.tile'); if (!el || e.button > 0) { el = null; return; }
+      x = e.clientX; y = e.clientY; el.classList.add('held');
+      const t = el;
+      timer = setTimeout(() => { this.held = true; stop(); navigator.vibrate?.(15); this.openMenu(t); }, 480);
+    });
+    main.addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) main.addEventListener(ev, stop);
+    main.addEventListener('scroll', stop, { passive: true });
+    main.addEventListener('contextmenu', (e) => {
+      const t = e.target.closest('.tile'); if (!t) return;
+      e.preventDefault();
+      if (!this.held) { this.held = true; stop(); this.openMenu(t); }
+    });
+  }
+  openMenu(el) {
+    const m = this.byId.get(Number(el.dataset.id)); if (!m) return;
+    this.cur = m;
+    this.$('#mn-img').src = m.poster ? IMG + m.poster : '';
+    this.$('#mn-title').textContent = m.title; this.$('#mn-year').textContent = m.year || '';
+    const w = this.w;
+    const on = m.seen || m.onList;
+    this.$('#acts').innerHTML = on
+      ? `<button disabled>${m.seen || m.onList === 'watched' ? `Already ${w.watched} on your list` : 'Already on your watchlist'}</button>`
+      : `<button class="primary" data-want="me">＋ Add to my watchlist</button><button data-want="us">＋ Add to Together’s watchlist</button>
+         <button data-act="seen">✓ I’ve ${w.seen} it</button>`;
+    this.$('#acts').insertAdjacentHTML('beforeend', '<button class="cancel" data-act="close">Cancel</button>');
+    this.$('#back').classList.add('on'); this.$('#menu').classList.add('on');
+  }
+  async act(e) {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    const m = this.cur; if (!m) return this.closeSheet();
+    if (b.dataset.act === 'close') return this.closeSheet();
+    if (b.dataset.act === 'seen') {
+      this.$('#menu').classList.remove('on');
+      m.seen = true; this.refreshTile(m); this.setCounts(); this.save(m, null); this.openSheet(m);
+      return;
+    }
+    const together = b.dataset.want === 'us';
+    this.closeSheet();
+    try {
+      const d = await api('POST', this.url('/api/discover/want'), { id: m.id, together });
+      this.markListed(d.movie);
+      this.toast(d.already ? 'Already on your list' : `On ${together ? 'Together’s' : 'your'} watchlist ✓`);
+    } catch (err) { this.toast(`Not added: ${err.message}`); }
+  }
+  // Redraw a tile that just went onto a watchlist (greyed, "On your watchlist").
+  markListed(m) {
+    this.byId.set(m.id, m);
+    const i = this.movies.findIndex((x) => x.id === m.id); if (i >= 0) this.movies[i] = m;
+    this.shadowRoot.querySelectorAll(`.tile[data-id="${m.id}"]`).forEach((el) => {
+      const tmp = document.createElement('div'); tmp.innerHTML = this.tile(m); el.replaceWith(tmp.firstElementChild);
+    });
+  }
   tap(e) {
+    if (this.held) { this.held = false; return; }
     const el = e.target.closest('.tile'); if (!el) return;
     const m = this.byId.get(Number(el.dataset.id)); if (!m) return;
     if (!m.seen && m.onList === 'watched') return this.toast(`Already ${this.w.watched} on your list`);
@@ -249,7 +322,7 @@ class MvDiscover extends HTMLElement {
     this.paint(this.r);
     this.$('#back').classList.add('on'); this.$('#sheet').classList.add('on');
   }
-  closeSheet() { this.$('#back').classList.remove('on'); this.$('#sheet').classList.remove('on'); this.cur = null; }
+  closeSheet() { this.$('#back').classList.remove('on'); this.$('#sheet').classList.remove('on'); this.$('#menu').classList.remove('on'); this.cur = null; }
   unsee() {
     const m = this.cur; if (!m) return;
     m.seen = false; m.rating = null; this.refreshTile(m); this.setCounts();

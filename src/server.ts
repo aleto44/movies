@@ -236,6 +236,14 @@ export function makeServer(o: Options) {
       bump();
       return json(req, res, 200, { movie: discover.card(me.id, kind, await discover.movie(kind, id)), counts: discover.counts(me.id, kind) });
     }
+    if (p === '/api/discover/want' && m === 'POST') {
+      const b = await body(req);
+      const id = Math.round(+b.id);
+      if (!(id > 0)) throw new Bad('Which one?');
+      const r = await discover.want(c, kind, id, !!b.together);
+      if (r.link) linkTitle(r.link);
+      return done({ already: !!r.already, movie: discover.card(me.id, kind, await discover.movie(kind, id)) });
+    }
     if (p === '/api/discover/search') {
       const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
       return json(req, res, 200, { movies: q ? await discover.search(me, kind, q) : [] });
