@@ -1,0 +1,4 @@
+[
+  { "name": "Sam", "login": "sam@example.com", "color": "#38bdf8" },
+  { "name": "Robin", "login": "robin@example.com", "color": "#f472b6" }
+]

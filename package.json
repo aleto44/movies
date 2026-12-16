@@ -1,0 +1,16 @@
+{
+  "name": "movies",
+  "private": true,
+  "version": "1.0.0",
+  "description": "A household's shared movie and show lists: watchlists, ratings, stats, and a picker to fill in what you've seen",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "serve": "node src/main.ts serve",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": { "web-push": "^3.6.7" },
+  "devDependencies": { "@types/node": "^24", "@types/web-push": "^3", "typescript": "^5" }
+}

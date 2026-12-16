@@ -1,0 +1,3 @@
+#!/bin/sh
+# `movies <command>` on the host runs it in the container: backup PATH, people, refresh-details, import-ha FILE, ...
+exec docker exec -i movies movies "$@"

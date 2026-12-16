@@ -1,0 +1,31 @@
+# The Movies app on the server (installed from the repo's deploy/ by movies-deploy, which puts the commit's source in
+# ./src and its version in ./.env). Published on localhost only: `tailscale serve` (or another https proxy that sets
+# Tailscale-User-Login) is the way in.
+name: movies
+services:
+  movies:
+    build:
+      context: ./src
+      dockerfile: deploy/Dockerfile
+    image: movies:local
+    container_name: movies
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:${MOVIES_PORT:-8795}:8795
+    volumes:
+      - ./data:/data                          # movies.db: everything (back it up with `movies backup`)
+      - ./cache:/cache                        # posters (re-downloadable)
+      - ./secrets:/secrets:ro                 # tmdb_key
+      - ./people.json:/config/people.json:ro  # who's who: names, Tailscale logins, colours
+    env_file:
+      - path: config.env                      # this server's settings, e.g. ROKU_HOST (not in the repo)
+        required: false
+    environment:
+      TZ: America/New_York
+      MOVIES_COMMIT: ${MOVIES_COMMIT:-}
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

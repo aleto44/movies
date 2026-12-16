@@ -1,0 +1,75 @@
+# Movies
+
+A small self-hosted app for a household's movies and shows: a shared **Together** watchlist plus one list per person,
+watch dates and per-person ratings, comments, where each title streams, holiday traditions (Christmas and Halloween
+lists that track every year's watches), stats per person and side-by-side comparisons, and **Discover**, a picker that
+learns your taste to help you fill in everything you've already seen.
+
+Built for a closed network: there are no accounts or passwords. Who's who comes from
+[Tailscale](https://tailscale.com/kb/1312/serve) (`tailscale serve` adds the signed-in user's login to each request),
+matched against a `people.json` you write. Any number of people.
+
+## What's in it
+
+- **Movies** (with **Christmas** and **Halloween** sections) and **Shows**: Together and each person's list, "Pick for
+  us", "I've seen it too", recommending to someone (they get a notification), show seasons and progress, comments,
+  undo for everything, live updates on every open phone.
+- **Discover**: batches of 20 posters chosen for you. Tap what you've seen (it goes onto your list as watched) and rate
+  it; the rest won't come back. The picks start with well-known movies and mix in more niche ones that fit your taste
+  (genres, decades, languages, TMDB recommendations of what you've rated highly). See `src/discover.ts`.
+- **People**: each person's profile (ratings, genres, decades, directors, actors, favourites, how they compare with
+  TMDB users) and a comparison of any two people (taste match, shared favourites, disagreements, who recommends better).
+- Phone notifications (Web Push) for recommendations, comments and "you both want this". On an iPhone, add the app to
+  the Home Screen first.
+- Where to watch in the US (JustWatch data via TMDB) filtered to your services, and tapping a service's logo opens
+  its app on a Roku TV on the same network (optional, `ROKU_HOST`).
+
+## Running it
+
+Node 24 (TypeScript runs directly), SQLite (`node:sqlite`), one dependency (`web-push`). The page is plain JavaScript
+custom elements with no build step.
+
+```bash
+npm ci
+mkdir -p data cache secrets && echo "$TMDB_KEY" > secrets/tmdb_key   # a TMDB API key or read access token
+cp deploy/people.example.json people.json                           # your names and Tailscale logins
+MOVIES_DATA=./data MOVIES_CACHE=./cache TMDB_KEY_FILE=./secrets/tmdb_key MOVIES_PEOPLE=./people.json \
+  node src/main.ts serve --port 8795
+tailscale serve --bg --https=1443 http://127.0.0.1:8795
+```
+
+Or with Docker: `deploy/docker-compose.yml` and `deploy/Dockerfile` (the build type-checks and runs the tests).
+How the author's server deploys it on every push to `main`: `docs/deployment.md`.
+
+`people.json` is `[{ "name": "...", "login": "tailscale-login@example.com", "color": "#38bdf8" }]`. People get ids in
+file order, so add new people at the end. Opened without a Tailscale identity (e.g. on `127.0.0.1`), the app asks
+"who's this?" once per browser.
+
+## Commands
+
+`node src/main.ts <command>` (in the container: `movies <command>`):
+
+- `serve --port N`
+- `backup PATH`: a consistent copy of the database while it runs.
+- `people`: who it knows.
+- `refresh-details`: fetch TMDB details again for every title.
+- `import-ha FILE`: replace every list with an export of a Home Assistant "watchlist" dashboard (`deploy/import-from-ha`
+  makes the export from Home Assistant's to-do lists).
+- `import-picker FILE NAME`: bring one person's answers over from the earlier stand-alone picker's SQLite file.
+
+## Data
+
+One SQLite file, normalized; `src/db.ts` has the schema with a comment on every table. Titles (with genres, credits,
+streaming providers) are shared; entries put a title on Together or a person's list; watches, ratings (per person),
+finished seasons and comments hang off entries; Discover keeps a TMDB candidate cache and each person's batches and
+answers. The rules (one entry per person per title, merging into Together, "just me", holiday lists) live in
+`src/ops.ts`, each change one transaction with an undo token.
+
+## Tests
+
+`npm test` (Node's test runner), `npm run typecheck`.
+
+Posters and data come from [TMDB](https://www.themoviedb.org). This product uses the TMDB API but is not endorsed or
+certified by TMDB. Where-to-watch data is from JustWatch, via TMDB.
+
+MIT licensed.

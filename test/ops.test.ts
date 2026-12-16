@@ -1,0 +1,130 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openMemory, syncPeople, people } from '../src/db.ts';
+import { allLists, getEntry } from '../src/model.ts';
+import * as ops from '../src/ops.ts';
+import { importHa, parse } from '../src/import-ha.ts';
+
+function setup() {
+  const db = openMemory();
+  syncPeople(db, [{ name: 'Ann', login: 'ann@example.com' }, { name: 'Ben', login: 'ben@example.com' }]);
+  const [ann, ben] = people(db);
+  const as = (p: typeof ann) => ({ db, me: p, notices: [] as ops.Notice[] });
+  return { db, ann, ben, as };
+}
+const movie = (id: number, title = `Film ${id}`) => ({ list: 'movies' as const, title, tmdb: { type: 'movie' as const, id } });
+
+test('parse reads the dashboard description lines', () => {
+  const m = parse('Added: 2026-12-01 · Ann\nSuggestion: Ben → Ann\nWatched: 2026-12-05, ?\nRating: Ann 4.5, Ben 3\nComment: 2026-12-01 20:15 · Ben · so good · really\nNote: old');
+  assert.equal(m.added, '2026-12-01'); assert.equal(m.by, 'Ann');
+  assert.equal(m.from, 'Ben'); assert.equal(m.to, 'Ann');
+  assert.deepEqual(m.watched, ['2026-12-05']); assert.equal(m.wq, true);
+  assert.deepEqual(m.ratings, { Ann: 4.5, Ben: 3 });
+  assert.deepEqual(m.comments, [{ ts: '2026-12-01 20:15', who: 'Ben', text: 'so good · really' }]);
+  assert.equal(m.note, 'old');
+});
+
+test('import: ratings belong to people, undated watches stay watched', () => {
+  const { db } = setup();
+  const r = importHa(db, { lists: {
+    movies: [
+      { uid: 'a', summary: 'Own', status: 'completed', description: 'Suggestion: Ann → Ann\nTMDB: movie/1\nRating: 4' },
+      { uid: 'b', summary: 'Together bare', status: 'completed', description: 'TMDB: movie/2\nRating: 3' },
+      { uid: 'c', summary: 'Ticked long ago', status: 'completed', description: '' },
+      { uid: 'd', summary: 'Own', status: 'needs_action', description: 'Suggestion: Ann → Ben\nTMDB: movie/1' },
+    ],
+    shows: [], christmas: [{ uid: 'e', summary: 'Elf', status: 'completed', description: 'Watched: 2025-12-20, 2026-12-01\nRating: 5' }], halloween: [],
+  } } as any);
+  assert.deepEqual(r.counts, { movies: 4, shows: 0, christmas: 1, halloween: 0 });
+  const L = allLists(db);
+  const own = L.movies.find((e) => e.to === 'Ann')!;
+  assert.equal(own.rating, 4); assert.ok(own.wq);
+  assert.deepEqual(L.movies.find((e) => e.title === 'Together bare')!.ratings, { Ann: 3, Ben: 3 });
+  assert.ok(L.movies.find((e) => e.title === 'Ticked long ago')!.wq);
+  const rec = L.movies.find((e) => e.to === 'Ben')!;
+  assert.equal(rec.from, 'Ann'); assert.equal(rec.titleId, own.titleId, 'same TMDB id, one title row');
+  assert.deepEqual(L.christmas[0].watched, ['2025-12-20', '2026-12-01']); assert.equal(L.christmas[0].rating, 5);
+});
+
+test('moving an own pick to Together keeps its owner’s rating and merges the other’s copy', () => {
+  const { db, ann, ben, as } = setup();
+  const a = ops.create(as(ann), { ...movie(7), to: 'Ann', watched: ['2026-01-02'], rating: 4 }).id;
+  const b = ops.create(as(ben), { ...movie(7), to: 'Ben', watched: ['2026-01-03'], rating: 2.5 }).id;
+  const r = ops.move(as(ann), a, 'us');
+  const e = getEntry(db, a)!;
+  assert.equal(e.to, ''); assert.deepEqual(e.ratings, { Ann: 4, Ben: 2.5 }, 'Ben’s watched copy gives his rating');
+  assert.equal(getEntry(db, b), undefined, 'Ben’s copy is merged away');
+  ops.undo(db, r.undo);
+  assert.equal(getEntry(db, a)!.to, 'Ann'); assert.equal(getEntry(db, b)!.rating, 2.5, 'undo brings the merged copy back');
+});
+
+test('both want it: moves to Together and tells the other person', () => {
+  const { db, ann, ben, as } = setup();
+  const b = ops.create(as(ben), { ...movie(9), to: 'Ben' }).id;
+  const c = as(ann);
+  ops.move(c, b, 'us', true);
+  assert.equal(getEntry(db, b)!.to, '');
+  assert.equal(c.notices.length, 1); assert.equal(c.notices[0].to, ben.id);
+});
+
+test('recommending notifies the recipient; your own pick does not', () => {
+  const { ann, as } = setup();
+  const c = as(ann);
+  ops.create(c, { ...movie(1), to: 'Ben' });
+  ops.create(c, { ...movie(2), to: 'Ann' });
+  assert.equal(c.notices.length, 1);
+});
+
+test('just me: a watched copy for me, the Together title becomes the other’s to-watch', () => {
+  const { db, ann, as } = setup();
+  const t = ops.create(as(ann), movie(5)).id;
+  ops.patch(as(ann), t, { ratings: { Ann: 3.5 } });
+  ops.justMe(as(ann), t, 'Ann', { watched: ['2026-12-10'] });
+  const L = allLists(db).movies;
+  const mine = L.find((e) => e.to === 'Ann')!;
+  assert.deepEqual(mine.watched, ['2026-12-10']); assert.equal(mine.rating, 3.5);
+  const theirs = getEntry(db, t)!;
+  assert.equal(theirs.to, 'Ben'); assert.equal(theirs.from, 'Ben'); assert.equal(theirs.watched.length, 0);
+});
+
+test('seen it too: a watched copy, or marks my existing one', () => {
+  const { db, ann, ben, as } = setup();
+  const b = ops.create(as(ben), { ...movie(11), to: 'Ben', watched: ['2026-05-01'] }).id;
+  const r = ops.seenToo(as(ann), b, { watched: [], wq: true, rating: 4 });
+  const mine = getEntry(db, r.id)!;
+  assert.equal(mine.to, 'Ann'); assert.ok(mine.wq); assert.equal(mine.rating, 4);
+  assert.ok(ops.seenToo(as(ann), b, {}).already);
+});
+
+test('ticking a Together title merges our own copies; holiday lists keep every year', () => {
+  const { db, ann, as } = setup();
+  const own = ops.create(as(ann), { ...movie(3), to: 'Ann' }).id;
+  const t = ops.create(as(ann), movie(3)).id;
+  ops.patch(as(ann), t, { watched: ['2026-12-01'], ratings: { Ann: 5 } });
+  assert.equal(getEntry(db, own), undefined);
+  const x = ops.create(as(ann), { list: 'christmas', title: 'Elf' }).id;
+  ops.patch(as(ann), x, { watched: ['2025-12-24'] });
+  ops.patch(as(ann), x, { watched: ['2025-12-24', '2026-12-20'], rating: 4.5 });
+  const e = getEntry(db, x)!;
+  assert.deepEqual(e.watched, ['2025-12-24', '2026-12-20']); assert.equal(e.rating, 4.5); assert.deepEqual(e.ratings, {});
+});
+
+test('delete and undo bring back comments too; only your own comments can be deleted', () => {
+  const { db, ann, ben, as } = setup();
+  const id = ops.create(as(ann), movie(4)).id;
+  const cid = ops.addComment(as(ben), id, 'yes please').id;
+  assert.throws(() => ops.deleteComment(as(ann), cid), /own comments/);
+  const r = ops.remove(as(ann), id);
+  assert.equal(getEntry(db, id), undefined);
+  ops.undo(db, r.undo);
+  assert.equal(getEntry(db, id)!.comments[0].text, 'yes please');
+});
+
+test('ratings are half stars, 0 clears', () => {
+  const { db, ann, as } = setup();
+  const id = ops.create(as(ann), { ...movie(8), to: 'Ann' }).id;
+  ops.patch(as(ann), id, { rating: 3.7 });
+  assert.equal(getEntry(db, id)!.rating, 3.5);
+  ops.patch(as(ann), id, { rating: 0 });
+  assert.equal(getEntry(db, id)!.rating, 0);
+});
