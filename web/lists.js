@@ -1262,7 +1262,11 @@ const STATS_STYLE = `
     box-shadow: var(--ha-card-box-shadow, none); color: var(--fg); }
   .sc h3 { margin: 0; font-size: 16px; font-weight: 750; letter-spacing: -.01em; }
   .sc .hs { margin: 2px 0 12px; font-size: 13px; color: var(--fg2); }
-  .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 10px; }
+  .xp { display: block; width: 100%; margin-top: 12px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: transparent;
+    color: var(--fg2); font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
+  .xp:hover { color: var(--fg); }
+  .more { height: 1px; }
+  .sgrid { align-items: start; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 10px; }
   .hb { display: grid; grid-template-columns: minmax(84px, 38%) 1fr; gap: 6px 10px; align-items: center; font-size: 14px; }
   .hb .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hb .l small { color: var(--fg2); margin-left: 4px; }
@@ -1322,6 +1326,8 @@ class MvStats extends HTMLElement {
     root.innerHTML = `<style>${STYLE}${STATS_STYLE}</style><div class="wrap"><div id="hero"></div><div id="views"></div><div id="body"></div></div>`;
     this.$ = (id) => root.getElementById(id);
     root.addEventListener('click', (ev) => {
+      const xp = ev.composedPath().find((n) => n.dataset?.xp);
+      if (xp) return this.toggleCmp(xp.dataset.xp);
       const el = ev.composedPath().find((n) => n.dataset?.v || n.dataset?.tip);
       if (!el) return;
       if (el.dataset.v) { this._view = el.dataset.v; try { localStorage.setItem('mv-people-view', this._view); } catch (e) { /* */ } this.render(); return; }
@@ -1483,8 +1489,30 @@ class MvStats extends HTMLElement {
       return `<button class="view ${on ? 'on' : ''}" data-v="${esc(v)}" style="${v === 'compare' ? '' : `--vc:${this.col(v)}`}"><span class="top">${top}</span><span class="nm">${nm}</span><span class="sub">${sub}</span></button>`;
     }).join('')}</div>`;
     if (!this._data) { this.$('hero').innerHTML = this.hero('People', 'Loading…', []); this.$('body').innerHTML = ''; return; }
-    try { this.$('body').innerHTML = this._view === 'compare' ? this.pairPicker() + this.usHTML(...this._pair) : this.personHTML(this._view); }
+    try { this.$('body').innerHTML = this._view === 'compare' ? this.pairPicker() + this.usHTML(...this._pair) : this.personHTML(this._view); this.watchMore(); }
     catch (e) { console.error('mv-people', e); this.$('body').innerHTML = `<div class="empty"><b>⚠️</b>${esc(e.message)}</div>`; }
+  }
+  // Compare's long lists: expand/collapse, and load 30 more whenever the end of the list scrolls into view.
+  toggleCmp(k) {
+    if (this._cmpOpen.get(k)) this._cmpOpen.delete(k); else this._cmpOpen.set(k, 30);
+    this.render();
+    // Collapsing a long list: keep its card in view rather than leaving you far down the page.
+    if (!this._cmpOpen.get(k)) this.shadowRoot.querySelector(`[data-xp="${k}"]`)?.closest('.sc')?.scrollIntoView({ block: 'nearest' });
+  }
+  watchMore() {
+    this._io?.disconnect();
+    const ms = this.shadowRoot.querySelectorAll('[data-more]'); if (!ms.length) return;
+    this._io = new IntersectionObserver((es) => {
+      for (const e of es) {
+        if (!e.isIntersecting) continue;
+        const k = e.target.dataset.more, c = this._cmp?.[k], n = this._cmpOpen.get(k); if (!c || !n) continue;
+        const next = c.all.slice(n, n + 30);
+        this.shadowRoot.querySelector(`[data-cl="${k}"]`)?.insertAdjacentHTML('beforeend', next.map(c.row).join(''));
+        this._cmpOpen.set(k, n + next.length);
+        if (n + next.length >= c.all.length) { this._io.unobserve(e.target); e.target.remove(); }
+      }
+    }, { rootMargin: '600px 0px' });
+    ms.forEach((m) => this._io.observe(m));
   }
   pairPicker() {
     const sel = (k) => `<select class="psel" data-pair="${k}">${this._people.map((p) => `<option ${p === this._pair[k] ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`;
@@ -1560,11 +1588,30 @@ class MvStats extends HTMLElement {
     out.push(this.card('Taste match', pr.length ? `On the ${pr.length} titles you’ve both rated` : 'Rate a few of the same movies to see this',
       pr.length ? `<div class="big">${match}%<small>${mad.toFixed(1)}★ apart on average</small></div><div class="meter"><i style="width:${match}%;background:linear-gradient(90deg, ${this.col(A)}, ${this.col(B)})"></i></div>
         <div class="note">${Math.abs(bias) < 0.1 ? 'Neither of you rates higher than the other.' : `${bias > 0 ? A : B} rates ${Math.abs(bias).toFixed(1)}★ higher than ${bias > 0 ? B : A} on average.`}</div>` : ''));
-    const dis = [...pr].filter((x) => Math.abs(x.a - x.b) >= 1).sort((a, b) => Math.abs(b.a - b.b) - Math.abs(a.a - a.b)).slice(0, 6);
-    const love = pr.filter((x) => x.a >= 4.5 && x.b >= 4.5).sort((a, b) => b.a + b.b - a.a - a.b).slice(0, 8);
+    // Collapsed: the top few. Expanded ("Show all"): every title you've both rated, in the same order, loading as you scroll.
+    const gap = (x) => Math.abs(x.a - x.b);
+    const byLove = [...pr].sort((a, b) => b.a + b.b - a.a - a.b || Math.min(b.a, b.b) - Math.min(a.a, a.b) || a.i.title.localeCompare(b.i.title));
+    const byGap = [...pr].filter((x) => gap(x) > 0).sort((a, b) => gap(b) - gap(a) || a.i.title.localeCompare(b.i.title));
+    const love = byLove.filter((x) => x.a >= 4.5 && x.b >= 4.5).slice(0, 8);
+    const dis = byGap.filter((x) => gap(x) >= 1).slice(0, 6);
     const two = (x) => `<span class="pr">${this.av(A)}${this.stars(x.a)}</span><span class="pr">${this.av(B)}${this.stars(x.b)}</span>`;
-    out.push(`<div class="sgrid">${this.card('You both loved', love.length ? '4½★ or more from both' : '', love.length ? `<div class="tl">${love.map((x) => this.trow(x.i, esc(x.i.year || ''), two(x))).join('')}</div>` : '<div class="note">Nothing both rated 4½★+ yet.</div>')}
-      ${this.card('Biggest disagreements', dis.length ? '1★ or more apart' : '', dis.length ? `<div class="tl">${dis.map((x) => this.trow(x.i, esc(x.i.year || ''), two(x))).join('')}</div>` : '<div class="note">You agree on everything so far.</div>')}</div>`);
+    const row = (x) => this.trow(x.i, esc(x.i.year || ''), two(x));
+    this._cmp = { love: { all: byLove, row }, dis: { all: byGap, row } };
+    this._cmpOpen ??= new Map();
+    const pairKey = `${A}|${B}`;
+    if (this._cmpPair !== pairKey) { this._cmpOpen.clear(); this._cmpPair = pairKey; }
+    const list = (k, top, empty, subTop, subAll) => {
+      const all = this._cmp[k].all, n = this._cmpOpen.get(k);
+      const rows = n ? all.slice(0, n) : top;
+      const more = all.length > top.length;
+      return [rows.length ? (n ? subAll : subTop) : '',
+        (rows.length ? `<div class="tl" data-cl="${k}">${rows.map(row).join('')}</div>` : `<div class="note">${empty}</div>`)
+        + (n && n < all.length ? `<div class="more" data-more="${k}"></div>` : '')
+        + (more ? `<button class="xp" data-xp="${k}">${n ? 'Show less ▴' : `Show all ${all.length} ▾`}</button>` : '')];
+    };
+    const L = list('love', love, 'Nothing both rated 4½★+ yet.', '4½★ or more from both', `All ${byLove.length} you’ve both rated, most loved first`);
+    const D = list('dis', dis, 'You agree on everything so far.', '1★ or more apart', `All ${byGap.length} you rated differently, furthest apart first`);
+    out.push(`<div class="sgrid">${this.card('You both loved', L[0], L[1])}${this.card('Biggest disagreements', D[0], D[1])}</div>`);
     // Genres side by side: the share of each person's watched movies and shows.
     const profs = [A, B].map((p) => this.profile(p));
     const all = new Map();

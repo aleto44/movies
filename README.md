@@ -22,7 +22,7 @@ phones, foldable on wide screens) has everything, including Discover, People and
   onto your list as watched; a show as finished, or "up to season N" if you're partway: those seasons go in its log and it shows as watching) and rate it; the rest won't come back. Press and hold one (or right-click it) to put it on your watchlist or Together's instead. The picks start with well-known movies and mix in more niche ones that fit your taste
   (genres, decades, languages, TMDB recommendations of what you've rated highly). See `src/discover.ts`.
 - **People**: each person's profile (ratings, genres, decades, directors, actors, favourites, how they compare with
-  TMDB users) and a comparison of any two people (taste match, shared favourites, disagreements, who recommends better).
+  TMDB users) and a comparison of any two people (taste match, shared favourites and disagreements, each expandable to every title both have rated, loading as you scroll; who recommends better).
 - **Settings**: add someone, rename, recolour, link their phone's Tailscale login, remove (someone with history is
   hidden, not deleted, and can be brought back); your streaming services; this phone's notifications.
 - Phone notifications (Web Push) for recommendations, comments and "you both want this". On an iPhone, add the app to
