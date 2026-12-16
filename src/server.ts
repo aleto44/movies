@@ -231,7 +231,7 @@ export function makeServer(o: Options) {
       const b = await body(req);
       const id = Math.round(+b.id);
       if (!(id > 0)) throw new Bad('Which one?');
-      const r = await discover.mark(c, kind, id, !!b.seen, b.rating ?? null);
+      const r = await discover.mark(c, kind, id, !!b.seen, b.rating ?? null, b.seasons === undefined ? undefined : b.seasons === null ? null : +b.seasons);
       if (r.link) linkTitle(r.link);
       bump();
       return json(req, res, 200, { movie: discover.card(me.id, kind, await discover.movie(kind, id)), counts: discover.counts(me.id, kind) });
@@ -243,6 +243,11 @@ export function makeServer(o: Options) {
       const r = await discover.want(c, kind, id, !!b.together);
       if (r.link) linkTitle(r.link);
       return done({ already: !!r.already, movie: discover.card(me.id, kind, await discover.movie(kind, id)) });
+    }
+    if (p === '/api/discover/seasons') {
+      const id = Math.round(+(url.searchParams.get('id') || 0));
+      if (!(id > 0)) throw new Bad('Which one?');
+      return json(req, res, 200, { seasons: await discover.seasonCount(id) });
     }
     if (p === '/api/discover/search') {
       const q = (url.searchParams.get('q') || '').trim().slice(0, 100);

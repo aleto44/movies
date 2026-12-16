@@ -178,6 +178,8 @@ CREATE TABLE IF NOT EXISTS discover_mark (
   entry_id  INTEGER REFERENCES entry(id) ON DELETE SET NULL,
   watch_id  INTEGER REFERENCES watch(id) ON DELETE SET NULL,
   at        TEXT NOT NULL,
+  seasons   INTEGER,              -- shows: seen up to this season (watching); NULL = the whole show (finished)
+  added_seasons TEXT,             -- shows: JSON list of the season_done rows Discover added (taken back with the mark)
   PRIMARY KEY (person_id, kind, tmdb_id)
 );
 `;
@@ -198,9 +200,18 @@ export function openMemory(): DB {
 }
 
 // Version 2 (2026-12-16): Discover covers shows too (a kind on its tables); people can be hidden.
+// Version 3 (2026-12-16): a show marked in Discover can be "up to season N" rather than finished.
 function migrate(db: DB): void {
   const v = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-  if (v >= 2) return;
+  if (v < 2) migrate2(db);
+  if (v < 3) tx(db, () => {
+    const cols = (db.prepare('PRAGMA table_info(discover_mark)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('seasons')) db.exec('ALTER TABLE discover_mark ADD COLUMN seasons INTEGER');
+    if (!cols.includes('added_seasons')) db.exec('ALTER TABLE discover_mark ADD COLUMN added_seasons TEXT');
+    db.exec('PRAGMA user_version = 3');
+  });
+}
+function migrate2(db: DB): void {
   const has = (t: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
   tx(db, () => {
     const old = has('tmdb_movie');
@@ -217,7 +228,7 @@ function migrate(db: DB): void {
         INSERT INTO discover_pool SELECT 'movie', key, movie_id FROM old_discover_pool;
         INSERT INTO discover_rec SELECT 'movie', src, movie_id FROM old_discover_rec;
         INSERT INTO discover_recdone SELECT 'movie', src FROM old_discover_recdone;
-        INSERT INTO discover_mark SELECT person_id, 'movie', movie_id, state, rating, batch_id, entry_id, watch_id, at FROM old_discover_mark;
+        INSERT INTO discover_mark (person_id, kind, tmdb_id, state, rating, batch_id, entry_id, watch_id, at) SELECT person_id, 'movie', movie_id, state, rating, batch_id, entry_id, watch_id, at FROM old_discover_mark;
         UPDATE discover_page SET key = 'movie:' || key WHERE key NOT LIKE 'movie:%' AND key NOT LIKE 'tv:%';
         DROP TABLE old_tmdb_movie; DROP TABLE old_discover_pool; DROP TABLE old_discover_rec; DROP TABLE old_discover_recdone; DROP TABLE old_discover_mark;`);
     }

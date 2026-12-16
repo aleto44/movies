@@ -270,10 +270,11 @@ export class Discover {
   }
 
   card(personId: number, kind: Kind, m: M, rec = this.record(personId, kind)) {
-    const mk = this.db.prepare('SELECT state, rating FROM discover_mark WHERE person_id = ? AND kind = ? AND tmdb_id = ?').get(personId, kind, m.id) as { state: string; rating: number | null } | undefined;
+    const mk = this.db.prepare('SELECT state, rating, seasons FROM discover_mark WHERE person_id = ? AND kind = ? AND tmdb_id = ?').get(personId, kind, m.id) as { state: string; rating: number | null; seasons: number | null } | undefined;
     const r = rec.get(m.id);
     const seen = mk?.state === 'seen';
     return { id: m.id, title: m.title, year: m.year, poster: m.poster, seen, rating: seen ? (r?.rating ?? mk?.rating ?? null) : null,
+      seasons: seen ? mk?.seasons ?? null : null,
       onList: !seen && r ? (r.watched ? 'watched' : 'list') : null };
   }
   counts(personId: number, kind: Kind) {
@@ -304,52 +305,84 @@ export class Discover {
   }
 
   // Seen: onto my list as watched (a show: finished; date not recorded), with my rating; a title already on my record is
-  // ticked there. Not seen (undoing a tap): takes that back. Returns a title id that still needs TMDB details, if any.
-  async mark(c: Ctx, kind: Kind, movieId: number, seen: boolean, rating: number | null): Promise<{ link?: number }> {
+  // ticked there. A show can instead be seen "up to season N": seasons 1..N logged as finished, the show itself still
+  // being watched. seasons: undefined = leave as it is (or the whole show, the first time), null = the whole show.
+  // Not seen (undoing a tap): takes back what Discover added. Returns a title id that still needs TMDB details, if any.
+  async mark(c: Ctx, kind: Kind, movieId: number, seen: boolean, rating: number | null, seasons?: number | null): Promise<{ link?: number }> {
     const { db, me } = c;
     const m = await this.movie(kind, movieId);
     const list = K[kind].list;
     const stars = rating ? Math.max(0.5, Math.min(5, Math.round(rating * 2) / 2)) : null;
+    const upTo = kind === 'tv' && seasons != null ? Math.max(1, Math.min(99, Math.round(+seasons))) || null : null;
     let link: number | undefined;
     tx(db, () => {
       const cur = db.prepare('SELECT * FROM discover_mark WHERE person_id = ? AND kind = ? AND tmdb_id = ?').get(me.id, kind, movieId) as
-        { state: string; entry_id: number | null; watch_id: number | null; batch_id: number | null } | undefined;
+        { state: string; entry_id: number | null; watch_id: number | null; batch_id: number | null; seasons: number | null; added_seasons: string | null } | undefined;
       const open = this.openBatchRow(me.id, kind);
       const inBatch = open && (JSON.parse(open.ids) as number[]).includes(movieId) ? open.id : null;
+      const wasSeen = cur?.state === 'seen';
+      let entryId = wasSeen ? cur!.entry_id : null, watchId = wasSeen ? cur!.watch_id : null;
+      let added: number[] = wasSeen && cur!.added_seasons ? JSON.parse(cur!.added_seasons) : [];
+      const want = seasons === undefined ? (wasSeen ? cur!.seasons : null) : upTo;
       if (seen) {
-        let entryId = cur?.entry_id ?? null, watchId = cur?.watch_id ?? null;
-        if (cur?.state !== 'seen') {
+        // The entry this mark lives on: the one Discover made, the one already on my record, or a new one.
+        let target = entryId;
+        if (!target) {
           const r = this.record(me.id, kind).get(movieId);
-          if (r && r.list === list) {
-            if (!r.watched) watchId = Number(db.prepare('INSERT INTO watch (entry_id, watched_on) VALUES (?, NULL)').run(r.entryId).lastInsertRowid);
-            entryId = null;
-            if (stars) setStars(db, r.entryId, me.id, stars);
-          } else if (!r) {
+          if (r && r.list === list) target = r.entryId;
+          else if (!r) {
             const t = titleFor(db, list, m.title, { type: kind, id: m.id, year: m.year ? String(m.year) : '', poster: m.poster || '' });
             if (t.needsLink) link = t.id;
             const maxPos = (db.prepare('SELECT IFNULL(MAX(pos), 0) AS n FROM entry WHERE list = ?').get(list) as { n: number }).n;
-            entryId = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            target = entryId = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`)
               .run(list, t.id, me.id, me.id, today(), me.id, maxPos + 1).lastInsertRowid);
-            db.prepare('INSERT INTO watch (entry_id, watched_on) VALUES (?, NULL)').run(entryId);
-            if (stars) setStars(db, entryId, me.id, stars);
           }
-        } else {
-          const target = entryId ?? this.record(me.id, kind).get(movieId)?.entryId;
-          if (target) setStars(db, target, me.id, stars);
         }
-        db.prepare(`INSERT INTO discover_mark (person_id, kind, tmdb_id, state, rating, batch_id, entry_id, watch_id, at) VALUES (?, ?, ?, 'seen', ?, ?, ?, ?, ?)
+        if (target) {
+          const hasWatch = !!db.prepare('SELECT 1 FROM watch WHERE entry_id = ?').get(target);
+          if (want == null) {
+            // The whole show: finished (unless it already was); the seasons Discover logged go.
+            if (!hasWatch) watchId = Number(db.prepare('INSERT INTO watch (entry_id, watched_on) VALUES (?, NULL)').run(target).lastInsertRowid);
+            for (const n of added) db.prepare('DELETE FROM season_done WHERE entry_id = ? AND season = ?').run(target, n);
+            added = [];
+          } else {
+            // Up to season N: not finished; seasons 1..N logged (those beyond N that Discover logged go).
+            if (watchId) { db.prepare('DELETE FROM watch WHERE id = ?').run(watchId); watchId = null; }
+            for (const n of added.filter((x) => x > want)) db.prepare('DELETE FROM season_done WHERE entry_id = ? AND season = ?').run(target, n);
+            added = added.filter((x) => x <= want);
+            for (let n = 1; n <= want; n++) {
+              if (db.prepare('INSERT OR IGNORE INTO season_done (entry_id, season, finished_on) VALUES (?, ?, NULL)').run(target, n).changes) added.push(n);
+            }
+          }
+          // The first tap leaves a rating I'd already given on my list alone unless I rate here.
+          if (wasSeen || stars) setStars(db, target, me.id, stars);
+        }
+        db.prepare(`INSERT INTO discover_mark (person_id, kind, tmdb_id, state, rating, batch_id, entry_id, watch_id, at, seasons, added_seasons)
+          VALUES (?, ?, ?, 'seen', ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (person_id, kind, tmdb_id) DO UPDATE SET state = 'seen', rating = excluded.rating, entry_id = excluded.entry_id, watch_id = excluded.watch_id,
-          batch_id = IFNULL(discover_mark.batch_id, excluded.batch_id), at = excluded.at`)
-          .run(me.id, kind, movieId, stars, inBatch, entryId, watchId, now());
+          batch_id = IFNULL(discover_mark.batch_id, excluded.batch_id), at = excluded.at, seasons = excluded.seasons, added_seasons = excluded.added_seasons`)
+          .run(me.id, kind, movieId, stars, inBatch, entryId, watchId, now(), want, added.length ? JSON.stringify(added.sort((x, y) => x - y)) : null);
       } else if (cur) {
         if (cur.entry_id) db.prepare('DELETE FROM entry WHERE id = ?').run(cur.entry_id);
-        if (cur.watch_id) db.prepare('DELETE FROM watch WHERE id = ?').run(cur.watch_id);
+        else {
+          if (cur.watch_id) db.prepare('DELETE FROM watch WHERE id = ?').run(cur.watch_id);
+          const target = this.record(me.id, kind).get(movieId)?.entryId;
+          if (target) for (const n of added) db.prepare('DELETE FROM season_done WHERE entry_id = ? AND season = ?').run(target, n);
+        }
         // Still in this batch, or tapped in a search: forget it. From an older batch: back to "not seen".
         if (inBatch || !cur.batch_id) db.prepare('DELETE FROM discover_mark WHERE person_id = ? AND kind = ? AND tmdb_id = ?').run(me.id, kind, movieId);
-        else db.prepare("UPDATE discover_mark SET state = 'skip', rating = NULL, entry_id = NULL, watch_id = NULL WHERE person_id = ? AND kind = ? AND tmdb_id = ?").run(me.id, kind, movieId);
+        else db.prepare("UPDATE discover_mark SET state = 'skip', rating = NULL, entry_id = NULL, watch_id = NULL, seasons = NULL, added_seasons = NULL WHERE person_id = ? AND kind = ? AND tmdb_id = ?").run(me.id, kind, movieId);
       }
     });
     return { link };
+  }
+
+  // How many seasons a show has (for "up to season N"): from TMDB, remembered in the candidate cache's title row if linked.
+  async seasonCount(id: number): Promise<number> {
+    const t = this.db.prepare("SELECT seasons FROM title WHERE kind = 'tv' AND tmdb_id = ?").get(id) as { seasons: number | null } | undefined;
+    if (t?.seasons) return t.seasons;
+    const d = await this.tmdb.get(`/tv/${id}`);
+    return Math.max(0, Math.min(99, Number(d?.number_of_seasons) || 0));
   }
 
   // Long-press "want to watch": onto my watchlist (or Together's), not watched. Not a Discover answer: left in a batch it

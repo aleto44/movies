@@ -85,6 +85,12 @@ const STYLE = `
   .row button { flex: 1; border-radius: 12px; padding: 13px 8px; font: inherit; font-size: 15px; font-weight: 650; border: 1px solid var(--line);
     background: transparent; color: var(--text); cursor: pointer; }
   .row button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .ss { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .ss button { min-width: 44px; border-radius: 999px; padding: 8px 12px; font: inherit; font-size: 14px; font-weight: 650; border: 1px solid var(--line);
+    background: transparent; color: var(--text); cursor: pointer; }
+  .ss button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .ss .wait { color: var(--dim); font-size: 14px; padding: 8px; }
+  .prog { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.72); color: #fff; border-radius: 999px; padding: 3px 8px; font-size: 12px; font-weight: 700; }
   .acts { display: grid; gap: 8px; margin-top: 16px; }
   .acts button { border-radius: 12px; padding: 14px; font: inherit; font-size: 16px; font-weight: 650; border: 1px solid var(--line);
     background: transparent; color: var(--text); cursor: pointer; text-align: left; }
@@ -102,6 +108,7 @@ const WORDS = {
   tv: { one: 'show', many: 'shows', Many: 'Shows', seen: 'watched', watched: 'finished', list: 'Shows' },
 };
 
+const upTo = (n) => (n === 1 ? 'S1' : `S1–${n}`);
 class MvDiscover extends HTMLElement {
   setConfig(c) { this.kind = c?.kind === 'tv' ? 'tv' : 'movie'; this.w = WORDS[this.kind]; }
   connectedCallback() {
@@ -111,13 +118,14 @@ class MvDiscover extends HTMLElement {
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${STYLE}</style><div class="wrap">
       <div class="hero ${this.kind}"><div class="kinds"><button class="${this.kind === 'movie' ? 'on' : ''}" data-kind="discover/movies">🍿 Movies</button><button class="${this.kind === 'tv' ? 'on' : ''}" data-kind="discover/shows">🛋️ Shows</button></div>
-        <h1>${w.Many} you’ve ${w.seen}</h1><p>Tap the ones you’ve ${w.seen}: they go straight onto your ${w.list} list as ${w.watched}. Picked for you, getting better with every batch.</p><div class="n" id="count"></div></div>
+        <h1>${w.Many} you’ve ${w.seen}</h1><p>Tap the ones you’ve ${w.seen}: they go straight onto your ${w.list} list as ${w.watched}${this.kind === 'tv' ? ' (or as far as the season you’ve got to)' : ''}. Picked for you, getting better with every batch.</p><div class="n" id="count"></div></div>
       <nav><button data-tab="pick" class="on">Pick</button><button data-tab="search">Search</button><button data-tab="seen">Marked</button></nav>
       <main id="main"></main>
       <div class="credit">Posters and data from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</div></div>
       <div class="bar" id="bar"><div class="info" id="barinfo"></div><button class="big" id="next">Next batch →</button></div>
       <div class="back" id="back"></div>
       <div class="sheet" id="sheet"><div class="head"><img id="sh-img" alt=""><div><h2 id="sh-title"></h2><div class="y" id="sh-year"></div></div></div>
+        <div id="sh-seasons" hidden><div class="q">How far have you got?</div><div class="ss" id="ss"></div></div>
         <div class="q">Your rating (optional) · left half of a star = ½</div><div class="stars" id="stars"></div><div class="val" id="val"></div>
         <div class="row"><button id="sh-undo">Not ${w.seen}</button><button class="primary" id="sh-done">Done</button></div></div>
       <div class="sheet" id="menu"><div class="head"><img id="mn-img" alt=""><div><h2 id="mn-title"></h2><div class="y" id="mn-year"></div></div></div>
@@ -134,6 +142,7 @@ class MvDiscover extends HTMLElement {
     this.$('#back').onclick = () => this.closeSheet();
     this.$('#sh-done').onclick = () => this.closeSheet();
     this.$('#sh-undo').onclick = () => this.unsee();
+    this.$('#ss').addEventListener('click', (e) => this.pickSeasons(e));
     this.stars();
     this.show('pick');
   }
@@ -155,6 +164,7 @@ class MvDiscover extends HTMLElement {
       <div class="poster">${m.poster ? `<img loading="lazy" src="${IMG}${esc(m.poster)}" alt="">` : `<div class="noimg">${esc(m.title)}</div>`}
         <div class="check"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
         <div class="badge ${m.rating ? 'has' : ''}">★ ${fmt(m.rating)}</div>
+        ${m.seen && m.seasons ? `<div class="prog">${upTo(m.seasons)}</div>` : ''}
         ${listed ? `<div class="on-list">${m.onList === 'watched' ? `Already ${this.w.watched}` : 'On your watchlist'}</div>` : ''}</div>
       <div class="t">${esc(m.title)}</div><div class="y">${m.year || ''}</div></div>`;
   }
@@ -163,6 +173,8 @@ class MvDiscover extends HTMLElement {
     this.shadowRoot.querySelectorAll(`.tile[data-id="${m.id}"]`).forEach((el) => {
       el.classList.toggle('seen', m.seen);
       const b = el.querySelector('.badge'); b.textContent = `★ ${fmt(m.rating)}`; b.classList.toggle('has', !!m.rating);
+      el.querySelector('.prog')?.remove();
+      if (m.seen && m.seasons) el.querySelector('.poster').insertAdjacentHTML('beforeend', `<div class="prog">${upTo(m.seasons)}</div>`);
     });
     const i = this.movies.findIndex((x) => x.id === m.id); if (i >= 0) this.movies[i] = m;
   }
@@ -182,7 +194,7 @@ class MvDiscover extends HTMLElement {
       this.batch = d.batch; this.movies = d.movies; this.setCounts(d.counts);
     }
     if (this.tab !== 'pick') return;
-    this.$('#main').innerHTML = `<p class="hint">Tap every ${this.w.one} you’ve ${this.w.seen}; rate it if you like. Anything you don’t tap counts as not ${this.w.seen} and won’t come back. Want to watch one? Press and hold it.</p>
+    this.$('#main').innerHTML = `<p class="hint">Tap every ${this.w.one} you’ve ${this.w.seen}; rate it if you like${this.kind === 'tv' ? ', and pick how many seasons if you haven’t finished it' : ''}. Anything you don’t tap counts as not ${this.w.seen} and won’t come back. Want to watch one? Press and hold it.</p>
       <div class="grid">${this.movies.map((m) => this.tile(m)).join('')}</div>`;
     this.setCounts();
   }
@@ -289,8 +301,10 @@ class MvDiscover extends HTMLElement {
     if (!m.seen) { m.seen = true; this.refreshTile(m); this.setCounts(); this.save(m, null); }
     this.openSheet(m);
   }
-  async save(m, rating, seen = true) {
-    try { const d = await api('POST', this.url('/api/discover/mark'), { id: m.id, seen, rating }); this.refreshTile({ ...d.movie, onList: m.onList && !d.movie.seen ? m.onList : d.movie.onList }); this.setCounts(d.counts); }
+  // Saves go one after another, so a quick tap then a season pick arrive in that order.
+  save(m, rating, seen = true, seasons) { return (this._q = (this._q || Promise.resolve()).then(() => this.send(m, rating, seen, seasons))); }
+  async send(m, rating, seen, seasons) {
+    try { const d = await api('POST', this.url('/api/discover/mark'), { id: m.id, seen, rating, seasons }); this.refreshTile({ ...d.movie, onList: m.onList && !d.movie.seen ? m.onList : d.movie.onList }); this.setCounts(d.counts); }
     catch (err) { this.toast(`Not saved: ${err.message}`); }
   }
   stars() {
@@ -320,12 +334,35 @@ class MvDiscover extends HTMLElement {
     this.$('#sh-img').src = m.poster ? IMG + m.poster : '';
     this.$('#sh-title').textContent = m.title; this.$('#sh-year').textContent = m.year || '';
     this.paint(this.r);
+    this.$('#sh-seasons').hidden = this.kind !== 'tv';
+    if (this.kind === 'tv') this.drawSeasons(m);
     this.$('#back').classList.add('on'); this.$('#sheet').classList.add('on');
+  }
+  // Shows: the whole thing (finished), or up to season N (still watching; seasons 1..N go in its season log).
+  async drawSeasons(m) {
+    const ss = this.$('#ss');
+    this.nSeasons ??= new Map();
+    let n = this.nSeasons.get(m.id);
+    if (n === undefined) {
+      ss.innerHTML = '<span class="wait">…</span>';
+      try { n = (await api('GET', this.url('/api/discover/seasons', { id: m.id }))).seasons; } catch (e) { n = 0; }
+      this.nSeasons.set(m.id, n);
+      if (this.cur !== m) return;
+    }
+    const k = Math.max(n || 0, m.seasons || 0);
+    ss.innerHTML = `<button data-s="" class="${m.seasons ? '' : 'on'}">${k === 1 ? 'Watched it' : 'All of it'}</button>`
+      + (k > 1 ? Array.from({ length: k }, (_, i) => `<button data-s="${i + 1}" class="${m.seasons === i + 1 ? 'on' : ''}">${i === 0 ? 'Season 1' : `1–${i + 1}`}</button>`).join('') : '');
+  }
+  pickSeasons(e) {
+    const b = e.target.closest('button[data-s]'); const m = this.cur; if (!b || !m) return;
+    m.seasons = b.dataset.s ? +b.dataset.s : null;
+    this.$('#ss').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    this.refreshTile(m); this.save(m, m.rating ?? null, true, m.seasons);
   }
   closeSheet() { this.$('#back').classList.remove('on'); this.$('#sheet').classList.remove('on'); this.$('#menu').classList.remove('on'); this.cur = null; }
   unsee() {
     const m = this.cur; if (!m) return;
-    m.seen = false; m.rating = null; this.refreshTile(m); this.setCounts();
+    m.seen = false; m.rating = null; m.seasons = null; this.refreshTile(m); this.setCounts();
     this.save(m, null, false); this.closeSheet();
     if (this.tab === 'seen') this.shadowRoot.querySelector(`.tile[data-id="${m.id}"]`)?.remove();
   }

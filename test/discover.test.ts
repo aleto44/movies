@@ -121,3 +121,30 @@ test('shows have their own Discover: a seen show goes onto my Shows list as fini
   const cands = (db.prepare("SELECT genres FROM tmdb_cand WHERE kind = 'tv' AND id IN (" + s.movies.map((m) => m.id).join(',') + ')').all() as { genres: string }[]);
   assert.ok(cands.every((c) => !c.genres.split(',').includes('10763')));
 });
+
+test('a show can be seen "up to season N" (still watching), changed, made the whole show, and taken back', async () => {
+  const { db, ps: [ann], d, ctx } = setup();
+  const [a, b] = (await d.state(ann, 'tv')).movies;
+  const show = (id: number) => allLists(db).shows.find((x) => x.tmdb === `tv/${id}`);
+  await d.mark(ctx(ann), 'tv', a.id, true, null);                 // a tap: the whole show
+  assert.ok(show(a.id)!.wq); assert.deepEqual(Object.keys(show(a.id)!.log), []);
+  await d.mark(ctx(ann), 'tv', a.id, true, 3.5, 2);               // up to season 2
+  assert.ok(!show(a.id)!.wq, 'still watching'); assert.deepEqual(Object.keys(show(a.id)!.log), ['1', '2']); assert.equal(show(a.id)!.rating, 3.5);
+  assert.equal(d.card(ann.id, 'tv', await d.movie('tv', a.id)).seasons, 2);
+  await d.mark(ctx(ann), 'tv', a.id, true, 3.5);                  // re-rating keeps the seasons
+  assert.deepEqual(Object.keys(show(a.id)!.log), ['1', '2']);
+  await d.mark(ctx(ann), 'tv', a.id, true, 3.5, 1);
+  assert.deepEqual(Object.keys(show(a.id)!.log), ['1']);
+  await d.mark(ctx(ann), 'tv', a.id, true, 3.5, null);            // the whole show after all
+  assert.ok(show(a.id)!.wq); assert.deepEqual(Object.keys(show(a.id)!.log), []);
+  await d.mark(ctx(ann), 'tv', a.id, false, null);
+  assert.equal(show(a.id), undefined);
+
+  // A show I already have, with season 1 logged on the Shows list: Discover adds 2 and 3, and taking it back removes only those.
+  const id = ops.create(ctx(ann), { list: 'shows', title: 'Mine', tmdb: { type: 'tv', id: b.id }, to: 'Ann' }).id;
+  ops.patch(ctx(ann), id, { log: { 1: '2026-01-05' } });
+  await d.mark(ctx(ann), 'tv', b.id, true, null, 3);
+  assert.deepEqual(show(b.id)!.log, { 1: '2026-01-05', 2: '', 3: '' }); assert.ok(!show(b.id)!.wq);
+  await d.mark(ctx(ann), 'tv', b.id, false, null);
+  assert.deepEqual(show(b.id)!.log, { 1: '2026-01-05' });
+});
