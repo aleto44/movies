@@ -5,14 +5,15 @@ import { readFileSync, existsSync, statSync, createReadStream } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { DB, ListId, Person } from './db.ts';
-import { LISTS, people, tx } from './db.ts';
+import { LISTS, people, everyone, tx } from './db.ts';
 import { allLists, getEntry } from './model.ts';
 import * as ops from './ops.ts';
 import { Bad } from './ops.ts';
 import { Tmdb, KEY_RE, POSTER_RE, providers, catalog, readCredits, refreshDetails, upsertTitle } from './tmdb.ts';
 import * as push from './push.ts';
 import { openApp } from './roku.ts';
-import { Discover } from './discover.ts';
+import { Discover, type Kind } from './discover.ts';
+import * as household from './people.ts';
 
 export interface Options { db: DB; tmdb: Tmdb; web: string; roku: string }
 
@@ -86,19 +87,23 @@ export function makeServer(o: Options) {
     const m = req.method || 'GET';
     if (p === '/api/ping') return json(req, res, 200, { ok: true, commit: process.env.MOVIES_COMMIT || '' });
     const me = who(req);
+    const login = String(req.headers['tailscale-user-login'] || '').toLowerCase();
     if (p === '/api/me') {
-      return json(req, res, 200, { me: me ? { name: me.name, color: me.color } : null, people: people(db).map((x) => ({ name: x.name, color: x.color })),
-        vapid: push.vapidKeys(db).publicKey, tailscale: !!req.headers['tailscale-user-login'] });
+      return json(req, res, 200, { me: me ? { id: me.id, name: me.name, color: me.color } : null, people: roster(),
+        vapid: push.vapidKeys(db).publicKey, tailscale: !!login, login: me ? '' : login });
     }
+    // Who's this? A Tailscale account the app doesn't know claims a person (or adds a new one); without Tailscale (on the
+    // server itself) the browser just remembers a name.
     if (p === '/api/whoami' && m === 'POST') {
-      if (req.headers['tailscale-user-login']) throw new Bad('Tailscale already says who you are');
       const b = await body(req);
-      const x = people(db).find((q) => q.name === b.name);
+      if (login) { household.claim(db, login, b); bump(); return json(req, res, 200, { ok: true }); }
+      let x = b.id != null ? people(db).find((q) => q.id === Number(b.id)) : undefined;
+      if (b.id == null) { const id = household.add(db, { name: b.name }); x = people(db).find((q) => q.id === id); bump(); }
       if (!x) throw new Bad('Who?');
       res.setHeader('set-cookie', `who=${encodeURIComponent(x.name)}; Path=/; Max-Age=31536000; SameSite=Strict; Secure; HttpOnly`);
       return json(req, res, 200, { ok: true });
     }
-    if (!me) return json(req, res, 403, { error: 'This app doesn’t know who you are yet (people.json).' });
+    if (!me) return json(req, res, 403, { error: 'This app doesn’t know who you are yet.' });
     const c: ops.Ctx = { db, me, notices: [] };
     const done = (r: unknown) => {
       bump();
@@ -106,7 +111,22 @@ export function makeServer(o: Options) {
       return json(req, res, 200, r);
     };
 
-    if (p === '/api/state') return json(req, res, 200, { v: version, lists: allLists(db), ours: ours() });
+    if (p === '/api/state') return json(req, res, 200, { v: version, lists: allLists(db), ours: ours(), people: roster(), removed: removed() });
+    // The household (Settings).
+    if (p === '/api/people' && m === 'POST') return done({ id: household.add(db, await body(req)) });
+    const pm = p.match(/^\/api\/people\/(\d+)(\/restore)?$/);
+    if (pm) {
+      const id = +pm[1];
+      if (pm[2] && m === 'POST') { household.restore(db, id); return done({ ok: true }); }
+      if (!pm[2] && m === 'PATCH') {
+        household.update(db, id, await body(req));
+        // Renaming yourself on a browser without Tailscale: keep the remembered name in step.
+        const x = people(db).find((q) => q.id === id);
+        if (!login && x && id === me.id) res.setHeader('set-cookie', `who=${encodeURIComponent(x.name)}; Path=/; Max-Age=31536000; SameSite=Strict; Secure; HttpOnly`);
+        return done({ ok: true });
+      }
+      if (!pm[2] && m === 'DELETE') return done(household.remove(db, id));
+    }
     if (p === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
       res.write(`retry: 3000\ndata: ${version}\n\n`);
@@ -198,28 +218,29 @@ export function makeServer(o: Options) {
       const b = await body(req);
       try { return json(req, res, 200, { msg: await openApp(o.roku, String(b.canon || ''), String(b.name || '')) }); } catch (e) { return json(req, res, 200, { msg: `Couldn’t open it: ${(e as Error).message}` }); }
     }
-    // Discover: my batch of 20, marking seen/not seen, search, what I've marked.
-    if (p === '/api/discover') return json(req, res, 200, await discover.state(me));
+    // Discover (?kind=movie|tv): my batch of 20, marking seen/not seen, search, what I've marked.
+    const kind: Kind = url.searchParams.get('kind') === 'tv' ? 'tv' : 'movie';
+    if (p === '/api/discover') return json(req, res, 200, await discover.state(me, kind));
     if (p === '/api/discover/next' && m === 'POST') {
       discover.closeBatch(me.id, +(await body(req)).batch);
-      const out = await discover.state(me);
-      discover.growLater(me.id);
+      const out = await discover.state(me, kind);
+      discover.growLater(me.id, kind);
       return json(req, res, 200, out);
     }
     if (p === '/api/discover/mark' && m === 'POST') {
       const b = await body(req);
       const id = Math.round(+b.id);
-      if (!(id > 0)) throw new Bad('Which movie?');
-      const r = await discover.mark(c, id, !!b.seen, b.rating ?? null);
+      if (!(id > 0)) throw new Bad('Which one?');
+      const r = await discover.mark(c, kind, id, !!b.seen, b.rating ?? null);
       if (r.link) linkTitle(r.link);
       bump();
-      return json(req, res, 200, { movie: discover.card(me.id, await discover.movie(id)), counts: discover.counts(me.id) });
+      return json(req, res, 200, { movie: discover.card(me.id, kind, await discover.movie(kind, id)), counts: discover.counts(me.id, kind) });
     }
     if (p === '/api/discover/search') {
       const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
-      return json(req, res, 200, { movies: q ? await discover.search(me, q) : [] });
+      return json(req, res, 200, { movies: q ? await discover.search(me, kind, q) : [] });
     }
-    if (p === '/api/discover/seen') return json(req, res, 200, { movies: discover.seenList(me) });
+    if (p === '/api/discover/seen') return json(req, res, 200, { movies: discover.seenList(me, kind) });
     if (p === '/api/push/subscribe' && m === 'POST') { push.subscribe(db, me.id, (await body(req)).sub); return json(req, res, 200, { ok: true }); }
     if (p === '/api/push/unsubscribe' && m === 'POST') { push.unsubscribe(db, String((await body(req)).endpoint || '')); return json(req, res, 200, { ok: true }); }
     if (p === '/api/push/test' && m === 'POST') {
@@ -229,6 +250,9 @@ export function makeServer(o: Options) {
     return json(req, res, 404, { error: 'not found' });
   };
   const ours = () => (db.prepare('SELECT canon FROM our_service ORDER BY canon').all() as { canon: string }[]).map((r) => r.canon);
+  // Everyone's name, colour and Tailscale login (a closed network: no secrets between us), and who was removed.
+  const roster = () => people(db).map((x) => ({ id: x.id, name: x.name, color: x.color, login: x.login || '' }));
+  const removed = () => everyone(db).filter((x) => x.hidden).map((x) => ({ id: x.id, name: x.name }));
 
   const poster = async (req: IncomingMessage, res: ServerResponse, path: string) => {
     if (!POSTER_RE.test(path)) { res.writeHead(404); res.end(); return; }

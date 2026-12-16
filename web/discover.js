@@ -1,6 +1,7 @@
-// Discover (<mv-discover>): fill in what you've already seen. Batches of 20 posters picked for you; tap the ones you've
-// seen (they go straight onto your list as watched) and rate them if you like. Anything left untapped when you press
-// Next batch counts as not seen and won't come back. Search finds anything the batches haven't shown.
+// Discover (<mv-discover kind=movie|tv>): fill in what you've already seen. Batches of 20 posters picked for you; tap
+// the ones you've seen (they go straight onto your list as watched; a show as finished) and rate them if you like.
+// Anything left untapped when you press Next batch counts as not seen and won't come back. Search finds anything the
+// batches haven't shown.
 import { store, api } from './store.js';
 
 const IMG = 'https://image.tmdb.org/t/p/w342';
@@ -16,7 +17,11 @@ const STYLE = `
   .hero { margin: 4px 12px 0; padding: 18px 18px 14px; border-radius: 24px; color: #fff;
     background: linear-gradient(135deg, #3b0764 0%, #9d174d 55%, #ea580c 100%); }
   .hero h1 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
+  .hero.tv { background: linear-gradient(135deg, #0c4a6e 0%, #4338ca 55%, #9333ea 100%); }
   .hero p { margin: 4px 0 0; opacity: .85; font-size: 14.5px; }
+  .kinds { display: inline-flex; gap: 4px; padding: 3px; border-radius: 999px; background: rgba(0,0,0,.25); margin-bottom: 12px; }
+  .kinds button { border: 0; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 14px; font-weight: 700; color: rgba(255,255,255,.8); background: none; cursor: pointer; }
+  .kinds button.on { background: #fff; color: #111; }
   .hero .n { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .hero .n span { background: rgba(255,255,255,.15); border-radius: 12px; padding: 6px 10px; font-size: 13px; }
   .hero .n b { font-size: 17px; margin-right: 3px; }
@@ -84,12 +89,21 @@ const STYLE = `
   .credit { color: var(--dim); font-size: 11px; text-align: center; padding: 26px 20px 4px; opacity: .8; }
 `;
 
+const WORDS = {
+  movie: { one: 'movie', many: 'movies', Many: 'Movies', seen: 'seen', watched: 'watched', list: 'Movies' },
+  tv: { one: 'show', many: 'shows', Many: 'Shows', seen: 'watched', watched: 'finished', list: 'Shows' },
+};
+
 class MvDiscover extends HTMLElement {
+  setConfig(c) { this.kind = c?.kind === 'tv' ? 'tv' : 'movie'; this.w = WORDS[this.kind]; }
   connectedCallback() {
     if (this.shadowRoot) return;
+    if (!this.kind) this.setConfig({});
+    const w = this.w;
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${STYLE}</style><div class="wrap">
-      <div class="hero"><h1>Discover</h1><p>Fill in what you’ve already seen. Picked for you, getting better with every batch.</p><div class="n" id="count"></div></div>
+      <div class="hero ${this.kind}"><div class="kinds"><button class="${this.kind === 'movie' ? 'on' : ''}" data-kind="discover/movies">🍿 Movies</button><button class="${this.kind === 'tv' ? 'on' : ''}" data-kind="discover/shows">🛋️ Shows</button></div>
+        <h1>${w.Many} you’ve ${w.seen}</h1><p>Tap the ones you’ve ${w.seen}: they go straight onto your ${w.list} list as ${w.watched}. Picked for you, getting better with every batch.</p><div class="n" id="count"></div></div>
       <nav><button data-tab="pick" class="on">Pick</button><button data-tab="search">Search</button><button data-tab="seen">Marked</button></nav>
       <main id="main"></main>
       <div class="credit">Posters and data from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</div></div>
@@ -97,11 +111,12 @@ class MvDiscover extends HTMLElement {
       <div class="back" id="back"></div>
       <div class="sheet" id="sheet"><div class="head"><img id="sh-img" alt=""><div><h2 id="sh-title"></h2><div class="y" id="sh-year"></div></div></div>
         <div class="q">Your rating (optional) · left half of a star = ½</div><div class="stars" id="stars"></div><div class="val" id="val"></div>
-        <div class="row"><button id="sh-undo">Not seen</button><button class="primary" id="sh-done">Done</button></div></div>
+        <div class="row"><button id="sh-undo">Not ${w.seen}</button><button class="primary" id="sh-done">Done</button></div></div>
       <div class="toast" id="toast"></div>`;
     this.$ = (s) => root.querySelector(s);
     this.tab = 'pick'; this.batch = null; this.movies = []; this.byId = new Map(); this.counts = {}; this.term = '';
     root.querySelector('nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.show(b.dataset.tab); });
+    root.querySelector('.kinds').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b && !b.classList.contains('on')) window.mvGo?.(b.dataset.kind); });
     this.$('#next').onclick = () => this.next();
     this.$('#main').addEventListener('click', (e) => this.tap(e));
     this.$('#back').onclick = () => this.closeSheet();
@@ -110,11 +125,12 @@ class MvDiscover extends HTMLElement {
     this.stars();
     this.show('pick');
   }
+  url(path, q = {}) { return `${path}?${new URLSearchParams({ kind: this.kind, ...q })}`; }
   toast(msg) { const t = this.$('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1800); }
   setCounts(c) {
     this.counts = c || this.counts;
     const k = this.counts;
-    this.$('#count').innerHTML = `<span><b>${k.watched ?? 0}</b> watched on your list</span><span><b>${k.seen ?? 0}</b> marked here</span><span><b>${k.batches ?? 0}</b> batches</span>`;
+    this.$('#count').innerHTML = `<span><b>${k.watched ?? 0}</b> ${this.w.watched} on your list</span><span><b>${k.seen ?? 0}</b> marked here</span><span><b>${k.batches ?? 0}</b> batches</span>`;
     if (this.tab === 'pick') {
       const n = this.movies.filter((m) => m.seen).length;
       this.$('#barinfo').innerHTML = n ? `<b>${n}</b> seen in this batch` : 'Tap the ones you’ve seen';
@@ -127,7 +143,7 @@ class MvDiscover extends HTMLElement {
       <div class="poster">${m.poster ? `<img loading="lazy" src="${IMG}${esc(m.poster)}" alt="">` : `<div class="noimg">${esc(m.title)}</div>`}
         <div class="check"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
         <div class="badge ${m.rating ? 'has' : ''}">★ ${fmt(m.rating)}</div>
-        ${listed ? `<div class="on-list">${m.onList === 'watched' ? 'Already watched' : 'On your watchlist'}</div>` : ''}</div>
+        ${listed ? `<div class="on-list">${m.onList === 'watched' ? `Already ${this.w.watched}` : 'On your watchlist'}</div>` : ''}</div>
       <div class="t">${esc(m.title)}</div><div class="y">${m.year || ''}</div></div>`;
   }
   refreshTile(m) {
@@ -149,12 +165,12 @@ class MvDiscover extends HTMLElement {
   }
   async showPick() {
     if (!this.batch) {
-      this.loading('Picking movies for you…');
-      const d = await api('GET', '/api/discover');
+      this.loading(`Picking ${this.w.many} for you…`);
+      const d = await api('GET', this.url('/api/discover'));
       this.batch = d.batch; this.movies = d.movies; this.setCounts(d.counts);
     }
     if (this.tab !== 'pick') return;
-    this.$('#main').innerHTML = `<p class="hint">Tap every movie you’ve seen; rate it if you like. Anything you don’t tap counts as not seen and won’t come back.</p>
+    this.$('#main').innerHTML = `<p class="hint">Tap every ${this.w.one} you’ve ${this.w.seen}; rate it if you like. Anything you don’t tap counts as not ${this.w.seen} and won’t come back.</p>
       <div class="grid">${this.movies.map((m) => this.tile(m)).join('')}</div>`;
     this.setCounts();
   }
@@ -163,15 +179,15 @@ class MvDiscover extends HTMLElement {
     const n = this.movies.filter((m) => m.seen).length;
     this.loading('Picking the next 20…'); window.scrollTo(0, 0);
     try {
-      const d = await api('POST', '/api/discover/next', { batch: this.batch });
+      const d = await api('POST', this.url('/api/discover/next'), { batch: this.batch });
       this.batch = d.batch; this.movies = d.movies; this.setCounts(d.counts);
-      if (n) this.toast(`${n} added to your watched list`);
+      if (n) this.toast(`${n} on your ${this.w.list} list as ${this.w.watched}`);
     } catch (e) { this.toast(`Couldn’t load: ${e.message}`); }
     btn.disabled = false;
     this.showPick();
   }
   async showSearch() {
-    this.$('#main').innerHTML = `<div class="search"><input id="q" type="search" placeholder="Search any movie…" autocomplete="off" enterkeyhint="search" value="${esc(this.term)}"></div><div id="res"></div>`;
+    this.$('#main').innerHTML = `<div class="search"><input id="q" type="search" placeholder="Search any ${this.w.one}…" autocomplete="off" enterkeyhint="search" value="${esc(this.term)}"></div><div id="res"></div>`;
     const q = this.$('#q');
     q.oninput = () => { clearTimeout(this._st); this._st = setTimeout(() => this.runSearch(q.value), 350); };
     q.onkeydown = (e) => { if (e.key === 'Enter') { q.blur(); this.runSearch(q.value); } };
@@ -181,27 +197,27 @@ class MvDiscover extends HTMLElement {
     this.term = v.trim();
     if (!this.term) { this.$('#res').innerHTML = ''; return; }
     const asked = this.term;
-    const d = await api('GET', `/api/discover/search?q=${encodeURIComponent(asked)}`);
+    const d = await api('GET', this.url('/api/discover/search', { q: asked }));
     if (asked !== this.term || !this.$('#res')) return;
     this.$('#res').innerHTML = d.movies.length ? `<div class="grid">${d.movies.map((m) => this.tile(m)).join('')}</div>` : `<div class="empty">Nothing found for “${esc(asked)}”.</div>`;
   }
   async showSeen() {
     this.loading('');
-    const d = await api('GET', '/api/discover/seen');
+    const d = await api('GET', this.url('/api/discover/seen'));
     if (this.tab !== 'seen') return;
     this.$('#main').innerHTML = d.movies.length
       ? `<p class="hint">Everything you’ve marked here, newest first. Tap one to change its rating or take it back.</p><div class="grid">${d.movies.map((m) => this.tile(m)).join('')}</div>`
-      : '<div class="empty">Nothing yet. Movies you tap in Pick or Search show up here.</div>';
+      : `<div class="empty">Nothing yet. ${this.w.Many} you tap in Pick or Search show up here.</div>`;
   }
   tap(e) {
     const el = e.target.closest('.tile'); if (!el) return;
     const m = this.byId.get(Number(el.dataset.id)); if (!m) return;
-    if (!m.seen && m.onList === 'watched') return this.toast('Already on your watched list');
+    if (!m.seen && m.onList === 'watched') return this.toast(`Already ${this.w.watched} on your list`);
     if (!m.seen) { m.seen = true; this.refreshTile(m); this.setCounts(); this.save(m, null); }
     this.openSheet(m);
   }
   async save(m, rating, seen = true) {
-    try { const d = await api('POST', '/api/discover/mark', { id: m.id, seen, rating }); this.refreshTile({ ...d.movie, onList: m.onList && !d.movie.seen ? m.onList : d.movie.onList }); this.setCounts(d.counts); }
+    try { const d = await api('POST', this.url('/api/discover/mark'), { id: m.id, seen, rating }); this.refreshTile({ ...d.movie, onList: m.onList && !d.movie.seen ? m.onList : d.movie.onList }); this.setCounts(d.counts); }
     catch (err) { this.toast(`Not saved: ${err.message}`); }
   }
   stars() {

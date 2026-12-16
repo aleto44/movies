@@ -1,7 +1,7 @@
 // The app's data on the phone: everything from GET /api/state, refreshed whenever the server says something changed
 // (server-sent events from /api/events), so both phones always show the same lists.
 export const store = {
-  me: null, people: [], lists: {}, ours: [], v: 0, vapid: '', tailscale: false,
+  me: null, people: [], removed: [], lists: {}, ours: [], v: 0, vapid: '', tailscale: false,
   subs: new Set(),
   on(fn) { this.subs.add(fn); return () => this.subs.delete(fn); },
   emit() { for (const f of this.subs) { try { f(); } catch (e) { console.error(e); } } },
@@ -23,6 +23,7 @@ export function refresh() {
       again = false;
       const s = await api('GET', '/api/state');
       store.lists = s.lists; store.ours = s.ours || []; store.v = s.v;
+      if (s.people) { store.people = s.people; store.removed = s.removed || []; }
       store.emit();
     } while (again);
   })().finally(() => { loading = null; });

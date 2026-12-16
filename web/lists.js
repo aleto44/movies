@@ -266,7 +266,7 @@ class MvList extends HTMLElement {
     this._people = pp;
     // Views: 'us' (Together: everyone) and one list per person, holding their own picks and others' recommendations
     // for them; each item shows who recommended it.
-    this._views = this._kind === 'holiday' ? ['us'] : ['us', pp[0], pp[1]];
+    this._views = this._kind === 'holiday' ? ['us'] : ['us', ...pp];
     let v = 'us'; try { v = localStorage.getItem(this.viewKey) || 'us'; } catch (e) { /* private mode */ }
     if (v.includes('>')) v = v.split('>')[1]; // saved by the older five-list version
     this._view = this._views.includes(v) ? v : 'us';
@@ -973,7 +973,7 @@ class MvList extends HTMLElement {
           [m.reduce((n, i) => n + i.logN.filter((s) => (i.log[s] || '').startsWith(y)).length, 0), `seasons in ${y}`], [yr, `finished in ${y}`]]
         : [[up, 'to watch'], [m.filter((i) => i.done).length, 'watched'], [yr, `watched in ${y}`]];
     }
-    return `<div class="hero ${t.snow ? 'snow' : ''}">${deco}<button class="gear" data-act="settings|" title="Our streaming services">⚙️</button>${flow || `<div class="kicker">${esc(kicker)}</div>`}<h1>${esc(title)}</h1><p>${esc(sub)}</p>
+    return `<div class="hero ${t.snow ? 'snow' : ''}">${deco}${flow || `<div class="kicker">${esc(kicker)}</div>`}<h1>${esc(title)}</h1><p>${esc(sub)}</p>
       <div class="chips">${chips.map(([v, l]) => `<div class="chip"><b>${v}</b><span>${esc(l)}</span></div>`).join('')}
       <button class="pick" data-act="pick">🎲 ${d ? `Pick one for ${esc(d.to)}` : 'Pick for us'}</button></div>${extra}</div>`;
   }

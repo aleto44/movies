@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openMemory, syncPeople, people } from '../src/db.ts';
+import { openMemory, seedPeople, people } from '../src/db.ts';
 import { allLists, getEntry } from '../src/model.ts';
 import * as ops from '../src/ops.ts';
 import { importHa, parse } from '../src/import-ha.ts';
 
 function setup() {
   const db = openMemory();
-  syncPeople(db, [{ name: 'Ann', login: 'ann@example.com' }, { name: 'Ben', login: 'ben@example.com' }]);
+  seedPeople(db, [{ name: 'Ann', login: 'ann@example.com' }, { name: 'Ben', login: 'ben@example.com' }]);
   const [ann, ben] = people(db);
   const as = (p: typeof ann) => ({ db, me: p, notices: [] as ops.Notice[] });
   return { db, ann, ben, as };

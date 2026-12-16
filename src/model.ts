@@ -59,7 +59,7 @@ function build(db: DB, rows: Row[]): Entry[] {
   };
   const watches = by<{ watched_on: string | null }>(`SELECT entry_id, watched_on FROM watch WHERE entry_id IN ${inList} ORDER BY id`);
   const ratings = by<{ who: string | null; stars: number }>(
-    `SELECT entry_id, p.name AS who, stars FROM rating LEFT JOIN person p ON p.id = rating.person_id WHERE entry_id IN ${inList}`);
+    `SELECT entry_id, p.name AS who, stars FROM rating LEFT JOIN person p ON p.id = rating.person_id WHERE entry_id IN ${inList} AND IFNULL(p.hidden, 0) = 0`);
   const seasons = by<{ season: number; finished_on: string | null }>(
     `SELECT entry_id, season, finished_on FROM season_done WHERE entry_id IN ${inList} ORDER BY season`);
   const comments = by<{ id: number; at: string; author: string; body: string }>(
@@ -99,7 +99,7 @@ function build(db: DB, rows: Row[]): Entry[] {
 }
 
 export function allLists(db: DB): Record<ListId, Entry[]> {
-  const rows = db.prepare(`${SELECT} ORDER BY e.pos, e.id`).all() as unknown as Row[];
+  const rows = db.prepare(`${SELECT} WHERE IFNULL(o.hidden, 0) = 0 ORDER BY e.pos, e.id`).all() as unknown as Row[];
   const all = build(db, rows);
   const out = Object.fromEntries(LISTS.map((l) => [l, [] as Entry[]])) as Record<ListId, Entry[]>;
   for (const e of all) out[e.list].push(e);

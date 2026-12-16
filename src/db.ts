@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS person (
   id      INTEGER PRIMARY KEY,
   name    TEXT NOT NULL UNIQUE,
   login   TEXT UNIQUE,                 -- Tailscale login (who a request is from)
-  color   TEXT NOT NULL
+  color   TEXT NOT NULL,
+  hidden  INTEGER NOT NULL DEFAULT 0   -- removed in Settings but has history (kept, can be brought back)
 );
 
 -- A movie or show. Linked ones carry TMDB's id and details; a few typed-in ones aren't linked (tmdb_id NULL).
@@ -137,9 +138,11 @@ CREATE TABLE IF NOT EXISTS push_sub (
 );
 CREATE TABLE IF NOT EXISTS setting (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
--- Discover (the "what have you seen?" picker). A cache of TMDB movies it can suggest, shared by everyone...
-CREATE TABLE IF NOT EXISTS tmdb_movie (
-  id     INTEGER PRIMARY KEY,           -- TMDB movie id
+-- Discover (the "what have you seen?" picker), for movies and shows (kind: TMDB's 'movie' or 'tv'; their ids overlap).
+-- A cache of TMDB titles it can suggest, shared by everyone...
+CREATE TABLE IF NOT EXISTS tmdb_cand (
+  kind   TEXT NOT NULL CHECK (kind IN ('movie', 'tv')),
+  id     INTEGER NOT NULL,              -- TMDB id
   title  TEXT NOT NULL,
   year   INTEGER,
   poster TEXT,
@@ -147,32 +150,35 @@ CREATE TABLE IF NOT EXISTS tmdb_movie (
   lang   TEXT,
   votes  INTEGER,
   avg    REAL,
-  pop    REAL
+  pop    REAL,
+  PRIMARY KEY (kind, id)
 );
-CREATE TABLE IF NOT EXISTS discover_page (key TEXT PRIMARY KEY, at TEXT NOT NULL);       -- discover pages fetched
-CREATE TABLE IF NOT EXISTS discover_pool (key TEXT NOT NULL, movie_id INTEGER NOT NULL, PRIMARY KEY (key, movie_id));
-CREATE TABLE IF NOT EXISTS discover_rec (src INTEGER NOT NULL, movie_id INTEGER NOT NULL, PRIMARY KEY (src, movie_id));
-CREATE TABLE IF NOT EXISTS discover_recdone (src INTEGER PRIMARY KEY);                   -- recommendations fetched
+CREATE TABLE IF NOT EXISTS discover_page (key TEXT PRIMARY KEY, at TEXT NOT NULL);       -- pages fetched, "kind:key:page"
+CREATE TABLE IF NOT EXISTS discover_pool (kind TEXT NOT NULL, key TEXT NOT NULL, tmdb_id INTEGER NOT NULL, PRIMARY KEY (kind, key, tmdb_id));
+CREATE TABLE IF NOT EXISTS discover_rec (kind TEXT NOT NULL, src INTEGER NOT NULL, tmdb_id INTEGER NOT NULL, PRIMARY KEY (kind, src, tmdb_id));
+CREATE TABLE IF NOT EXISTS discover_recdone (kind TEXT NOT NULL, src INTEGER NOT NULL, PRIMARY KEY (kind, src));  -- recommendations fetched
 -- ...and each person's answers: batches of 20, and what they marked. Seen = on their list (entry_id when Discover
 -- made the entry, watch_id when it ticked one that was there); skip = not seen, never shown again.
 CREATE TABLE IF NOT EXISTS discover_batch (
   id        INTEGER PRIMARY KEY,
   person_id INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
-  movie_ids TEXT NOT NULL,              -- JSON array
+  ids       TEXT NOT NULL,              -- JSON array of TMDB ids
   why       TEXT NOT NULL,              -- JSON {id: likely | niche | explore}
   made      TEXT NOT NULL,
-  closed    TEXT
+  closed    TEXT,
+  kind      TEXT NOT NULL DEFAULT 'movie'
 );
 CREATE TABLE IF NOT EXISTS discover_mark (
   person_id INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
-  movie_id  INTEGER NOT NULL,
+  kind      TEXT NOT NULL CHECK (kind IN ('movie', 'tv')),
+  tmdb_id   INTEGER NOT NULL,
   state     TEXT NOT NULL CHECK (state IN ('seen', 'skip')),
   rating    REAL,
   batch_id  INTEGER REFERENCES discover_batch(id) ON DELETE SET NULL,
   entry_id  INTEGER REFERENCES entry(id) ON DELETE SET NULL,
   watch_id  INTEGER REFERENCES watch(id) ON DELETE SET NULL,
   at        TEXT NOT NULL,
-  PRIMARY KEY (person_id, movie_id)
+  PRIMARY KEY (person_id, kind, tmdb_id)
 );
 `;
 
@@ -180,15 +186,43 @@ export function open(dir: string): DB {
   mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(join(dir, 'movies.db'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
 export function openMemory(): DB {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+// Version 2 (2026-12-16): Discover covers shows too (a kind on its tables); people can be hidden.
+function migrate(db: DB): void {
+  const v = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  if (v >= 2) return;
+  const has = (t: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+  tx(db, () => {
+    const old = has('tmdb_movie');
+    if (old) {
+      for (const t of ['tmdb_movie', 'discover_pool', 'discover_rec', 'discover_recdone', 'discover_mark']) db.exec(`ALTER TABLE ${t} RENAME TO old_${t}`);
+      db.exec("ALTER TABLE discover_batch RENAME COLUMN movie_ids TO ids; ALTER TABLE discover_batch ADD COLUMN kind TEXT NOT NULL DEFAULT 'movie'");
+    }
+    if (has('person') && !(db.prepare('PRAGMA table_info(person)').all() as { name: string }[]).some((c) => c.name === 'hidden')) {
+      db.exec('ALTER TABLE person ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+    }
+    db.exec(SCHEMA);
+    if (old) {
+      db.exec(`INSERT INTO tmdb_cand SELECT 'movie', id, title, year, poster, genres, lang, votes, avg, pop FROM old_tmdb_movie;
+        INSERT INTO discover_pool SELECT 'movie', key, movie_id FROM old_discover_pool;
+        INSERT INTO discover_rec SELECT 'movie', src, movie_id FROM old_discover_rec;
+        INSERT INTO discover_recdone SELECT 'movie', src FROM old_discover_recdone;
+        INSERT INTO discover_mark SELECT person_id, 'movie', movie_id, state, rating, batch_id, entry_id, watch_id, at FROM old_discover_mark;
+        UPDATE discover_page SET key = 'movie:' || key WHERE key NOT LIKE 'movie:%' AND key NOT LIKE 'tv:%';
+        DROP TABLE old_tmdb_movie; DROP TABLE old_discover_pool; DROP TABLE old_discover_rec; DROP TABLE old_discover_recdone; DROP TABLE old_discover_mark;`);
+    }
+    db.exec('PRAGMA user_version = 2');
+  });
 }
 
 export function tx<T>(db: DB, fn: () => T): T {
@@ -214,22 +248,26 @@ export function setSetting(db: DB, k: string, v: unknown): void {
 
 export interface Person { id: number; name: string; login: string | null; color: string }
 
+// Everyone in the household (Settings can hide someone; their history stays).
 export function people(db: DB): Person[] {
-  return db.prepare('SELECT id, name, login, color FROM person ORDER BY id').all() as unknown as Person[];
+  return db.prepare('SELECT id, name, login, color FROM person WHERE hidden = 0 ORDER BY id').all() as unknown as Person[];
+}
+export function everyone(db: DB): (Person & { hidden: number })[] {
+  return db.prepare('SELECT id, name, login, color, hidden FROM person ORDER BY id').all() as unknown as (Person & { hidden: number })[];
 }
 
-// people.json (outside the code): [{ name, login, color }], any number of people. Kept in sync on start; ids follow
-// the order, so add new people at the end. Someone removed from the file keeps their history (their row stays).
+// People live in the database and are managed in Settings. people.json (outside the code, [{ name, login, color }])
+// only seeds an empty database.
 export const COLORS = ['#38bdf8', '#f472b6', '#a3e635', '#fbbf24', '#a78bfa', '#2dd4bf', '#fb923c', '#f87171'];
-export function syncPeople(db: DB, list: { name: string; login?: string; color?: string }[]): void {
-  tx(db, () => {
-    list.forEach((p, n) => {
-      const id = n + 1;
-      db.prepare(`INSERT INTO person (id, name, login, color) VALUES (?, ?, ?, ?)
-        ON CONFLICT (id) DO UPDATE SET name = excluded.name, login = excluded.login, color = excluded.color`)
-        .run(id, p.name, p.login?.toLowerCase() || null, p.color || COLORS[n % COLORS.length]);
-    });
-  });
+export function seedPeople(db: DB, list: { name: string; login?: string; color?: string }[]): boolean {
+  if ((db.prepare('SELECT count(*) AS n FROM person').get() as { n: number }).n) return false;
+  tx(db, () => { for (const p of list) addPerson(db, p); });
+  return true;
+}
+export function addPerson(db: DB, p: { name: string; login?: string | null; color?: string }): number {
+  const used = new Set(everyone(db).filter((x) => !x.hidden).map((x) => x.color));
+  const color = p.color || COLORS.find((c) => !used.has(c)) || COLORS[everyone(db).length % COLORS.length];
+  return Number(db.prepare('INSERT INTO person (name, login, color) VALUES (?, ?, ?)').run(p.name, p.login?.toLowerCase() || null, color).lastInsertRowid);
 }
 
 // Backup: a consistent copy while the app runs.

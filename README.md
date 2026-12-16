@@ -3,22 +3,28 @@
 A small self-hosted app for a household's movies and shows: a shared **Together** watchlist plus one list per person,
 watch dates and per-person ratings, comments, where each title streams, holiday traditions (Christmas and Halloween
 lists that track every year's watches), stats per person and side-by-side comparisons, and **Discover**, a picker that
-learns your taste to help you fill in everything you've already seen.
+learns your taste to help you fill in every movie and show you've already seen.
 
 Built for a closed network: there are no accounts or passwords. Who's who comes from
-[Tailscale](https://tailscale.com/kb/1312/serve) (`tailscale serve` adds the signed-in user's login to each request),
-matched against a `people.json` you write. Any number of people.
+[Tailscale](https://tailscale.com/kb/1312/serve) (`tailscale serve` adds the signed-in user's login to each request).
+A phone the app hasn't met picks its name (or adds itself) once. Any number of people, managed in Settings.
 
 ## What's in it
 
-- **Movies** (with **Christmas** and **Halloween** sections) and **Shows**: Together and each person's list, "Pick for
+The top bar has the everyday lists (Movies, Shows, and Christmas or Halloween in season); a sidebar (a drawer on
+phones, foldable on wide screens) has everything, including Discover, People and Settings. Pages have addresses
+(`#/movies`, `#/discover/shows`, …) so the back button works.
+
+- **Movies**, **Shows**, **Christmas** and **Halloween**: Together and each person's list, "Pick for
   us", "I've seen it too", recommending to someone (they get a notification), show seasons and progress, comments,
   undo for everything, live updates on every open phone.
-- **Discover**: batches of 20 posters chosen for you. Tap what you've seen (it goes onto your list as watched) and rate
-  it; the rest won't come back. The picks start with well-known movies and mix in more niche ones that fit your taste
+- **Discover**, for movies and for shows: batches of 20 posters chosen for you. Tap what you've seen (it goes straight
+  onto your list as watched; a show as finished) and rate it; the rest won't come back. The picks start with well-known movies and mix in more niche ones that fit your taste
   (genres, decades, languages, TMDB recommendations of what you've rated highly). See `src/discover.ts`.
 - **People**: each person's profile (ratings, genres, decades, directors, actors, favourites, how they compare with
   TMDB users) and a comparison of any two people (taste match, shared favourites, disagreements, who recommends better).
+- **Settings**: add someone, rename, recolour, link their phone's Tailscale login, remove (someone with history is
+  hidden, not deleted, and can be brought back); your streaming services; this phone's notifications.
 - Phone notifications (Web Push) for recommendations, comments and "you both want this". On an iPhone, add the app to
   the Home Screen first.
 - Where to watch in the US (JustWatch data via TMDB) filtered to your services, and tapping a service's logo opens
@@ -32,7 +38,7 @@ custom elements with no build step.
 ```bash
 npm ci
 mkdir -p data cache secrets && echo "$TMDB_KEY" > secrets/tmdb_key   # a TMDB API key or read access token
-cp deploy/people.example.json people.json                           # your names and Tailscale logins
+cp deploy/people.example.json people.json                           # optional: who's who to start with
 MOVIES_DATA=./data MOVIES_CACHE=./cache TMDB_KEY_FILE=./secrets/tmdb_key MOVIES_PEOPLE=./people.json \
   node src/main.ts serve --port 8795
 tailscale serve --bg --https=1443 http://127.0.0.1:8795
@@ -41,9 +47,9 @@ tailscale serve --bg --https=1443 http://127.0.0.1:8795
 Or with Docker: `deploy/docker-compose.yml` and `deploy/Dockerfile` (the build type-checks and runs the tests).
 How the author's server deploys it on every push to `main`: `docs/deployment.md`.
 
-`people.json` is `[{ "name": "...", "login": "tailscale-login@example.com", "color": "#38bdf8" }]`. People get ids in
-file order, so add new people at the end. Opened without a Tailscale identity (e.g. on `127.0.0.1`), the app asks
-"who's this?" once per browser.
+`people.json` (`[{ "name": "...", "login": "tailscale-login@example.com", "color": "#38bdf8" }]`) only seeds an empty
+database; after that people are managed in Settings. Without it, the first phone to open the app adds itself. Opened
+without a Tailscale identity (e.g. on `127.0.0.1`), the app asks "who's this?" once per browser.
 
 ## Commands
 
@@ -51,7 +57,7 @@ file order, so add new people at the end. Opened without a Tailscale identity (e
 
 - `serve --port N`
 - `backup PATH`: a consistent copy of the database while it runs.
-- `people`: who it knows.
+- `people`: who it knows (Settings in the app manages them).
 - `refresh-details`: fetch TMDB details again for every title.
 - `import-ha FILE`: replace every list with an export of a Home Assistant "watchlist" dashboard (`deploy/import-from-ha`
   makes the export from Home Assistant's to-do lists).
@@ -62,7 +68,7 @@ file order, so add new people at the end. Opened without a Tailscale identity (e
 One SQLite file, normalized; `src/db.ts` has the schema with a comment on every table. Titles (with genres, credits,
 streaming providers) are shared; entries put a title on Together or a person's list; watches, ratings (per person),
 finished seasons and comments hang off entries; Discover keeps a TMDB candidate cache and each person's batches and
-answers. The rules (one entry per person per title, merging into Together, "just me", holiday lists) live in
+answers, separately for movies and shows. The rules (one entry per person per title, merging into Together, "just me", holiday lists) live in
 `src/ops.ts`, each change one transaction with an undo token.
 
 ## Tests

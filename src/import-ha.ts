@@ -145,21 +145,21 @@ export function importPicker(db: DB, old: DB, personId: number) {
   const n = { movies: 0, batches: 0, marks: 0 };
   tx(db, () => {
     for (const m of old.prepare('SELECT id, title, year, poster, genres, lang, votes, avg, pop FROM movie').all() as any[]) {
-      db.prepare('INSERT OR IGNORE INTO tmdb_movie (id, title, year, poster, genres, lang, votes, avg, pop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      db.prepare("INSERT OR IGNORE INTO tmdb_cand (kind, id, title, year, poster, genres, lang, votes, avg, pop) VALUES ('movie', ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(m.id, m.title, m.year, m.poster, m.genres, m.lang, m.votes, m.avg, m.pop);
       n.movies++;
     }
-    for (const r of old.prepare('SELECT key, id FROM pool').all() as any[]) db.prepare('INSERT OR IGNORE INTO discover_pool (key, movie_id) VALUES (?, ?)').run(r.key, r.id);
-    for (const r of old.prepare('SELECT key, at FROM page').all() as any[]) db.prepare('INSERT OR IGNORE INTO discover_page (key, at) VALUES (?, ?)').run(r.key, r.at);
-    for (const r of old.prepare('SELECT src, id FROM rec').all() as any[]) db.prepare('INSERT OR IGNORE INTO discover_rec (src, movie_id) VALUES (?, ?)').run(r.src, r.id);
-    for (const r of old.prepare('SELECT src FROM recdone').all() as any[]) db.prepare('INSERT OR IGNORE INTO discover_recdone (src) VALUES (?)').run(r.src);
+    for (const r of old.prepare('SELECT key, id FROM pool').all() as any[]) db.prepare("INSERT OR IGNORE INTO discover_pool (kind, key, tmdb_id) VALUES ('movie', ?, ?)").run(r.key, r.id);
+    for (const r of old.prepare('SELECT key, at FROM page').all() as any[]) db.prepare('INSERT OR IGNORE INTO discover_page (key, at) VALUES (?, ?)').run(`movie:${r.key}`, r.at);
+    for (const r of old.prepare('SELECT src, id FROM rec').all() as any[]) db.prepare("INSERT OR IGNORE INTO discover_rec (kind, src, tmdb_id) VALUES ('movie', ?, ?)").run(r.src, r.id);
+    for (const r of old.prepare('SELECT src FROM recdone').all() as any[]) db.prepare("INSERT OR IGNORE INTO discover_recdone (kind, src) VALUES ('movie', ?)").run(r.src);
     const ids = new Map<number, number>();
     for (const b of old.prepare('SELECT n, ids, why, made, closed FROM batch WHERE closed IS NOT NULL ORDER BY n').all() as any[]) {
-      ids.set(b.n, Number(db.prepare('INSERT INTO discover_batch (person_id, movie_ids, why, made, closed) VALUES (?, ?, ?, ?, ?)').run(personId, b.ids, b.why, b.made, b.closed).lastInsertRowid));
+      ids.set(b.n, Number(db.prepare("INSERT INTO discover_batch (person_id, kind, ids, why, made, closed) VALUES (?, 'movie', ?, ?, ?, ?)").run(personId, b.ids, b.why, b.made, b.closed).lastInsertRowid));
       n.batches++;
     }
     for (const k of old.prepare('SELECT id, state, rating, batch, at FROM mark').all() as any[]) {
-      db.prepare('INSERT OR IGNORE INTO discover_mark (person_id, movie_id, state, rating, batch_id, at) VALUES (?, ?, ?, ?, ?, ?)')
+      db.prepare("INSERT OR IGNORE INTO discover_mark (person_id, kind, tmdb_id, state, rating, batch_id, at) VALUES (?, 'movie', ?, ?, ?, ?, ?)")
         .run(personId, k.id, k.state, k.state === 'seen' ? k.rating : null, k.batch ? ids.get(k.batch) ?? null : null, k.at);
       n.marks++;
     }

@@ -25,29 +25,68 @@
   html { -webkit-text-size-adjust: 100%; }
   body { margin: 0; background: var(--page); color: var(--primary-text-color); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
-  #tabs { position: sticky; top: 0; z-index: 30; display: flex; gap: 2px; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px;
+  /* The top bar: the menu button, the main lists (Movies, Shows, and a holiday list in its season), notifications. */
+  #top { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px;
     background: var(--tabbar); backdrop-filter: saturate(1.6) blur(14px); -webkit-backdrop-filter: saturate(1.6) blur(14px);
-    border-bottom: 1px solid var(--divider-color); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-  #tabs::-webkit-scrollbar { display: none; }
-  #tabs button { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 8px; border: 0; border-radius: 12px;
-    background: none; color: var(--secondary-text-color); font: inherit; cursor: pointer; min-width: 58px; }
-  #tabs button span { font-size: 20px; line-height: 1.1; }
-  #tabs button b { font-size: 11.5px; font-weight: 650; }
-  #tabs button.on { color: var(--primary-text-color); background: color-mix(in srgb, var(--primary-text-color) 9%, transparent); }
-  #tabs #bell { flex: 0 0 auto; min-width: 44px; font-size: 19px; opacity: .55; }
-  #tabs #bell.on { opacity: 1; }
-  @media (min-width: 700px) { #tabs { justify-content: center; } #tabs button { flex: 0 0 auto; padding: 6px 16px; } }
+    border-bottom: 1px solid var(--divider-color); }
+  .ib { flex: 0 0 auto; width: 42px; height: 42px; display: grid; place-items: center; border: 0; border-radius: 12px; background: none;
+    color: var(--primary-text-color); font-size: 19px; cursor: pointer; position: relative; }
+  .ib:active { background: color-mix(in srgb, var(--primary-text-color) 9%, transparent); }
+  .ib svg { width: 24px; height: 24px; }
+  #bell { opacity: .55; } #bell.on { opacity: 1; }
+  .seg { flex: 1; display: flex; justify-content: center; gap: 4px; min-width: 0; }
+  .seg button { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 9px 14px; border: 0; border-radius: 12px; background: none;
+    color: var(--secondary-text-color); font: inherit; font-size: 15px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+  .seg button.on { color: var(--primary-text-color); background: color-mix(in srgb, var(--primary-text-color) 9%, transparent); }
+  @media (max-width: 400px) { .seg button { padding: 9px 9px; font-size: 14px; } }
+
+  /* The sidebar: everything, including the less everyday pages (Discover, People, Settings). A drawer on phones; on
+     a wide screen it stays open and folds down to icons. */
+  #side { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; width: min(86vw, 290px); display: flex; flex-direction: column;
+    background: var(--card-background-color); border-right: 1px solid var(--divider-color);
+    padding: calc(env(safe-area-inset-top) + 10px) 10px calc(env(safe-area-inset-bottom) + 10px);
+    transform: translateX(-102%); transition: transform .22s ease-out, width .18s ease-out; overflow-y: auto; overscroll-behavior: contain; }
+  body.drawer #side { transform: none; box-shadow: 0 0 40px rgba(0,0,0,.35); }
+  #scrim { position: fixed; inset: 0; z-index: 45; background: rgba(0,0,0,.45); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  body.drawer #scrim { opacity: 1; pointer-events: auto; }
+  .sh { display: flex; align-items: center; gap: 10px; padding: 4px 6px 12px; }
+  .sh .logo { font-size: 24px; } .sh b { flex: 1; font-size: 19px; font-weight: 800; letter-spacing: -.01em; }
+  .me { display: flex; align-items: center; gap: 10px; margin: 0 4px 10px; padding: 10px 12px; border-radius: 14px;
+    background: color-mix(in srgb, var(--me, #888) 14%, transparent); font-size: 14px; color: var(--secondary-text-color); cursor: pointer; border: 0; font: inherit; text-align: left; }
+  .me b { color: var(--primary-text-color); }
+  .av { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #111; background: var(--c, #888); }
+  .grp { margin: 14px 12px 4px; font-size: 12px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; color: var(--secondary-text-color); }
+  .nav { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border: 0; border-radius: 12px; background: none;
+    color: var(--primary-text-color); font: inherit; font-size: 15.5px; font-weight: 600; text-align: left; cursor: pointer; position: relative; text-decoration: none; }
+  .nav .ic { flex: 0 0 26px; font-size: 20px; text-align: center; }
+  .nav .lb { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav .ct { font-size: 13px; color: var(--secondary-text-color); font-weight: 650; }
+  .nav .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; }
+  .nav:hover { background: color-mix(in srgb, var(--primary-text-color) 5%, transparent); }
+  .nav.on { background: color-mix(in srgb, var(--primary-text-color) 10%, transparent); }
+  .nav.on::before { content: ''; position: absolute; left: -10px; top: 9px; bottom: 9px; width: 4px; border-radius: 0 4px 4px 0; background: var(--me, #ec4899); }
+  .side-foot { margin-top: auto; padding-top: 14px; }
+  #fold { display: none; }
+  @media (min-width: 1000px) {
+    #side { transform: none; width: 250px; box-shadow: none !important; }
+    #scrim { display: none; }
+    body { padding-left: 250px; transition: padding-left .18s ease-out; }
+    body.folded { padding-left: 72px; }
+    body.folded #side { width: 72px; }
+    body.folded #side .lb, body.folded #side .ct, body.folded #side .grp, body.folded #side .sh b, body.folded #side .sh .logo, body.folded #side .me > span:not(.av) { display: none; }
+    body.folded #side .sh { justify-content: center; padding: 4px 0 12px; }
+    body.folded #side .nav { justify-content: center; padding: 11px 0; }
+    body.folded #side .dot { position: absolute; top: 8px; right: 12px; }
+    body.folded #side .me { justify-content: center; padding: 8px 0; background: none; }
+    #fold { display: flex; }
+    #menu { display: none; }
+  }
   #main { padding-bottom: env(safe-area-inset-bottom); }
-  mv-list[hidden], mv-people[hidden], mv-discover[hidden], mv-movies[hidden] { display: none !important; } /* :host { display: block } would beat [hidden] */
-  mv-movies { display: block; }
-  .sections { display: flex; gap: 6px; max-width: 860px; margin: 10px auto 0; padding: 0 12px; overflow-x: auto; scrollbar-width: none; }
-  .sections::-webkit-scrollbar { display: none; }
-  .sections button { flex: 0 0 auto; position: relative; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--secondary-text-color);
-    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
-  .sections button.on { color: var(--primary-text-color); border-color: var(--primary-text-color); }
-  .sections button i { position: absolute; top: 3px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
-  body.offline #tabs { border-bottom-color: #f59e0b; }
+  mv-list[hidden], mv-people[hidden], mv-discover[hidden], mv-settings[hidden] { display: none !important; } /* :host { display: block } would beat [hidden] */
+  body.offline #top { border-bottom-color: #f59e0b; }
   .who { max-width: 420px; margin: 60px auto; padding: 0 20px; text-align: center; display: grid; gap: 10px; }
+  .who input { font: inherit; font-size: 17px; padding: 12px 14px; border-radius: 13px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
+  .who .or { color: var(--secondary-text-color); margin-top: 14px; }
   .b { padding: 12px 16px; border-radius: 13px; border: 0; font: inherit; font-weight: 650; cursor: pointer;
     background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); color: var(--primary-text-color); }
   .b.p { background: linear-gradient(135deg, #f43f5e, #f59e0b); color: #fff; }
@@ -62,7 +101,9 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<nav id="tabs"></nav>
+<header id="top"></header>
+<nav id="side" aria-label="Menu"></nav>
+<div id="scrim"></div>
 <main id="main"></main>
 <div class="modal" id="notify" hidden><div class="sheet"><div class="mh"><b>Notifications</b><button class="x" id="nx">✕</button></div><div id="nbody"></div></div></div>
 </body>

@@ -1,30 +1,34 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openMemory, syncPeople, people } from '../src/db.ts';
+import { openMemory, seedPeople, people } from '../src/db.ts';
 import { allLists, getEntry } from '../src/model.ts';
 import * as ops from '../src/ops.ts';
 import { Discover, BATCH } from '../src/discover.ts';
 
-// A TMDB stand-in: 600 movies, with vote counts falling off, served as discover pages and details.
+// A TMDB stand-in: 600 movies and 600 shows (the same ids, as on TMDB), with vote counts falling off, served as
+// discover pages and details.
 function fakeTmdb() {
   const movies = Array.from({ length: 600 }, (_, i) => ({ id: i + 1, title: `Film ${i + 1}`, release_date: `${1980 + (i % 45)}-01-01`,
     poster_path: `/p${i + 1}.jpg`, genre_ids: [[28, 35, 18, 27, 878][i % 5]], original_language: 'en', vote_count: 30000 - i * 45, vote_average: 7, popularity: 10 }));
+  const shows = Array.from({ length: 600 }, (_, i) => ({ id: i + 1, name: `Show ${i + 1}`, first_air_date: `${1990 + (i % 35)}-01-01`,
+    poster_path: `/s${i + 1}.jpg`, genre_ids: [[18, 35, 80, 10765, 10763][i % 5]], original_language: 'en', vote_count: 9000 - i * 14, vote_average: 7.5, popularity: 10 }));
+  const all = { movie: movies, tv: shows } as Record<string, any[]>;
   return {
     calls: 0,
     async get(path: string, params: Record<string, any> = {}) {
       this.calls++;
-      if (path === '/discover/movie') { const p = +params.page || 1; return { results: movies.slice((p - 1) * 20, p * 20) }; }
-      if (path.endsWith('/recommendations')) return { results: movies.slice(300, 310) };
-      if (path === '/search/movie') return { results: movies.filter((m) => m.title === params.query) };
-      const m = path.match(/^\/movie\/(\d+)$/);
-      if (m) return movies[+m[1] - 1];
+      let m = path.match(/^\/discover\/(movie|tv)$/);
+      if (m) { const p = +params.page || 1; return { results: all[m[1]].slice((p - 1) * 20, p * 20) }; }
+      if ((m = path.match(/^\/(movie|tv)\/\d+\/recommendations$/))) return { results: all[m[1]].slice(300, 310) };
+      if ((m = path.match(/^\/search\/(movie|tv)$/))) return { results: all[m[1]].filter((x) => (x.title || x.name) === params.query) };
+      if ((m = path.match(/^\/(movie|tv)\/(\d+)$/))) return all[m[1]][+m[2] - 1];
       return { results: [] };
     },
   };
 }
 function setup(n = 2) {
   const db = openMemory();
-  syncPeople(db, ['Ann', 'Ben', 'Cal', 'Dee'].slice(0, n).map((name) => ({ name, login: `${name.toLowerCase()}@example.com` })));
+  seedPeople(db, ['Ann', 'Ben', 'Cal', 'Dee'].slice(0, n).map((name) => ({ name, login: `${name.toLowerCase()}@example.com` })));
   const ps = people(db);
   const d = new Discover(db, fakeTmdb() as any);
   return { db, ps, d, ctx: (p: typeof ps[0]) => ({ db, me: p, notices: [] as ops.Notice[] }) };
@@ -32,43 +36,43 @@ function setup(n = 2) {
 
 test('a batch is 20 unseen movies, and marking one seen puts it on my list as watched', async () => {
   const { db, ps: [ann], d, ctx } = setup();
-  const s = await d.state(ann);
+  const s = await d.state(ann, 'movie');
   assert.equal(s.movies.length, BATCH);
   const pick = s.movies[0];
-  await d.mark(ctx(ann), pick.id, true, 4.5);
+  await d.mark(ctx(ann), 'movie', pick.id, true, 4.5);
   const e = allLists(db).movies.find((x) => x.tmdb === `movie/${pick.id}`)!;
   assert.equal(e.to, 'Ann'); assert.ok(e.wq); assert.equal(e.rating, 4.5);
-  assert.equal(d.card(ann.id, await d.movie(pick.id)).seen, true);
+  assert.equal(d.card(ann.id, 'movie', await d.movie('movie', pick.id)).seen, true);
   // taking it back removes the entry Discover made
-  await d.mark(ctx(ann), pick.id, false, null);
+  await d.mark(ctx(ann), 'movie', pick.id, false, null);
   assert.equal(allLists(db).movies.length, 0);
 });
 
 test('next batch: the untapped ones are skipped and never come back; each person has their own batches', async () => {
   const { ps: [ann, ben], d, ctx } = setup();
-  const first = await d.state(ann);
-  await d.mark(ctx(ann), first.movies[0].id, true, null);
+  const first = await d.state(ann, 'movie');
+  await d.mark(ctx(ann), 'movie', first.movies[0].id, true, null);
   d.closeBatch(ann.id, first.batch);
-  const second = await d.state(ann);
+  const second = await d.state(ann, 'movie');
   const firstIds = new Set(first.movies.map((m) => m.id));
   assert.ok(second.movies.every((m) => !firstIds.has(m.id)), 'nothing repeats');
-  assert.equal(d.counts(ann.id).batches, 1);
-  const bens = await d.state(ben);
+  assert.equal(d.counts(ann.id, 'movie').batches, 1);
+  const bens = await d.state(ben, 'movie');
   assert.notEqual(bens.batch, second.batch);
-  assert.equal(d.counts(ben.id).batches, 0);
+  assert.equal(d.counts(ben.id, 'movie').batches, 0);
 });
 
 test('movies already on my record (own or Together) are never suggested, and are ticked rather than duplicated', async () => {
   const { db, ps: [ann], d, ctx } = setup();
   const t = ops.create(ctx(ann), { list: 'movies', title: 'Film 1', tmdb: { type: 'movie', id: 1 } }).id;   // Together, unwatched
   ops.create(ctx(ann), { list: 'movies', title: 'Film 2', tmdb: { type: 'movie', id: 2 }, to: 'Ann', watched: ['2026-01-01'] });
-  const s = await d.state(ann);
+  const s = await d.state(ann, 'movie');
   assert.ok(s.movies.every((m) => m.id !== 1 && m.id !== 2));
-  await d.mark(ctx(ann), 1, true, 3);   // e.g. found by search
+  await d.mark(ctx(ann), 'movie', 1, true, 3);   // e.g. found by search
   const e = getEntry(db, t)!;
   assert.ok(e.wq, 'the Together entry is ticked'); assert.deepEqual(e.ratings, { Ann: 3 });
   assert.equal(allLists(db).movies.length, 2, 'no copy made');
-  await d.mark(ctx(ann), 1, false, null);
+  await d.mark(ctx(ann), 'movie', 1, false, null);
   assert.equal(getEntry(db, t)!.wq, false, 'taking it back unticks it');
 });
 
@@ -84,4 +88,23 @@ test('three people: Together is everyone; "just me" leaves it Together for the r
   const c = ctx(cal);
   ops.addComment(c, id, 'hi');
   assert.deepEqual(c.notices.map((n) => n.to).sort(), [ann.id, ben.id], 'a comment tells everyone else');
+});
+
+test('shows have their own Discover: a seen show goes onto my Shows list as finished, apart from movies with the same id', async () => {
+  const { db, ps: [ann], d, ctx } = setup();
+  const s = await d.state(ann, 'tv');
+  assert.equal(s.movies.length, BATCH);
+  assert.ok(s.movies.every((m) => m.title.startsWith('Show ')), 'shows only');
+  const pick = s.movies[0];
+  await d.mark(ctx(ann), 'tv', pick.id, true, 4);
+  const lists = allLists(db);
+  const e = lists.shows.find((x) => x.tmdb === `tv/${pick.id}`)!;
+  assert.equal(e.to, 'Ann'); assert.ok(e.wq, 'finished, date not recorded'); assert.equal(e.rating, 4);
+  assert.equal(lists.movies.length, 0, 'nothing on Movies');
+  // the movie with the same TMDB id is still unseen there
+  assert.equal(d.card(ann.id, 'movie', await d.movie('movie', pick.id)).seen, false);
+  assert.equal(d.counts(ann.id, 'tv').seen, 1); assert.equal(d.counts(ann.id, 'movie').seen, 0);
+  // news shows (genre 10763) are never suggested
+  const cands = (db.prepare("SELECT genres FROM tmdb_cand WHERE kind = 'tv' AND id IN (" + s.movies.map((m) => m.id).join(',') + ')').all() as { genres: string }[]);
+  assert.ok(cands.every((c) => !c.genres.split(',').includes('10763')));
 });

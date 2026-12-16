@@ -16,7 +16,7 @@ services:
       - ./data:/data                          # movies.db: everything (back it up with `movies backup`)
       - ./cache:/cache                        # posters (re-downloadable)
       - ./secrets:/secrets:ro                 # tmdb_key
-      - ./people.json:/config/people.json:ro  # who's who: names, Tailscale logins, colours
+      - ./people.json:/config/people.json:ro  # seeds an empty database only (people are managed in Settings)
     env_file:
       - path: config.env                      # this server's settings, e.g. ROKU_HOST (not in the repo)
         required: false

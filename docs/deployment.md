@@ -11,5 +11,6 @@ On the author's server, `main` is what runs: a timer (`deploy/systemd/movies-dep
 
 `movies-deploy now | status | rollback | hold [why] | release`.
 
-Server-specific files live next to the compose file and never in the repo: `people.json`, `secrets/tmdb_key`,
+Server-specific files live next to the compose file and never in the repo: `people.json` (seeds an empty database
+only), `secrets/tmdb_key`,
 `config.env` (e.g. `ROKU_HOST=...`), `data/` (the database) and `cache/` (posters).
