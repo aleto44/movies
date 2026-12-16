@@ -59,6 +59,11 @@ const STYLE = `
   .bar .info { flex: 1; font-size: 14px; color: var(--dim); line-height: 1.3; } .bar .info b { color: var(--text); }
   .big { border: 0; border-radius: 14px; background: var(--accent); color: #fff; font: inherit; font-size: 17px; font-weight: 800; padding: 14px 20px; cursor: pointer; }
   .big:disabled { opacity: .5; }
+  .sm { border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--text); font: inherit; font-size: 15px; font-weight: 700;
+    padding: 12px 12px; cursor: pointer; white-space: nowrap; }
+  .sm[hidden], .big[hidden] { display: none; }
+  .sm:disabled { opacity: .5; }
+  #prev { order: -1; }
   .search { padding: 4px 12px 14px; }
   .search input { width: 100%; font: inherit; font-size: 17px; padding: 13px 14px; border-radius: 12px; border: 1px solid var(--line);
     background: var(--panel); color: var(--text); outline: none; }
@@ -122,7 +127,7 @@ class MvDiscover extends HTMLElement {
       <nav><button data-tab="pick" class="on">Pick</button><button data-tab="search">Search</button><button data-tab="seen">Marked</button></nav>
       <main id="main"></main>
       <div class="credit">Posters and data from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</div></div>
-      <div class="bar" id="bar"><div class="info" id="barinfo"></div><button class="big" id="next">Next batch →</button></div>
+      <div class="bar" id="bar"><div class="info" id="barinfo"></div><button class="sm" id="prev" hidden>← Back</button><button class="sm" id="newer" hidden>Newer →</button><button class="big" id="next">Next batch →</button></div>
       <div class="back" id="back"></div>
       <div class="sheet" id="sheet"><div class="head"><img id="sh-img" alt=""><div><h2 id="sh-title"></h2><div class="y" id="sh-year"></div></div></div>
         <div id="sh-seasons" hidden><div class="q">How far have you got?</div><div class="ss" id="ss"></div></div>
@@ -136,6 +141,8 @@ class MvDiscover extends HTMLElement {
     root.querySelector('nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) this.show(b.dataset.tab); });
     root.querySelector('.kinds').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b && !b.classList.contains('on')) window.mvGo?.(b.dataset.kind); });
     this.$('#next').onclick = () => this.next();
+    this.$('#prev').onclick = () => this.goPast('prev');
+    this.$('#newer').onclick = () => this.goPast('next');
     this.$('#main').addEventListener('click', (e) => this.tap(e));
     this.holdable();
     this.$('#acts').addEventListener('click', (e) => this.act(e));
@@ -153,9 +160,30 @@ class MvDiscover extends HTMLElement {
     const k = this.counts;
     this.$('#count').innerHTML = `<span><b>${k.watched ?? 0}</b> ${this.w.watched} on your list</span><span><b>${k.seen ?? 0}</b> marked here</span><span><b>${k.batches ?? 0}</b> batches</span>`;
     if (this.tab === 'pick') {
-      const n = this.movies.filter((m) => m.seen).length;
-      this.$('#barinfo').innerHTML = n ? `<b>${n}</b> seen in this batch` : 'Tap the ones you’ve seen';
+      const n = this.shown().filter((m) => m.seen).length, P = this.past, total = k.batches ?? 0;
+      const seen = n ? `<b>${n}</b> ${this.w.seen}` : 'none tapped';
+      this.$('#barinfo').innerHTML = P ? `Batch ${P.n} of ${total} · ${seen}` : n ? `<b>${n}</b> ${this.w.seen} in this batch` : `Tap the ones you’ve ${this.w.seen}`;
+      const prev = this.$('#prev'), newer = this.$('#newer');
+      prev.hidden = P ? P.n <= 1 : !total; prev.textContent = P ? '← Older' : '← Back';
+      prev.title = P ? 'The batch before this one' : 'Go back to your last batch';
+      newer.hidden = !P; newer.textContent = P && P.n >= total ? 'Current →' : 'Newer →';
+      this.$('#next').hidden = !!P;
     }
+  }
+  shown() { return this.past ? this.past.movies : this.movies; }
+  // Back through earlier batches and forward again; forward from the newest closed batch is the current one.
+  async goPast(dir) {
+    const from = this.past ? this.past.batch : this.batch;
+    for (const b of this.shadowRoot.querySelectorAll('.bar button')) b.disabled = true;
+    try {
+      const d = await api('GET', this.url('/api/discover/past', { from, dir }));
+      if (d.past) { this.past = d.past; this.setCounts(d.past.counts); }
+      else if (dir === 'next') this.past = null;
+      else this.toast('That’s the first batch');
+    } catch (e) { this.toast(`Couldn’t load: ${e.message}`); }
+    for (const b of this.shadowRoot.querySelectorAll('.bar button')) b.disabled = false;
+    window.scrollTo(0, 0);
+    this.showPick();
   }
   tile(m) {
     this.byId.set(m.id, m);
@@ -176,7 +204,7 @@ class MvDiscover extends HTMLElement {
       el.querySelector('.prog')?.remove();
       if (m.seen && m.seasons) el.querySelector('.poster').insertAdjacentHTML('beforeend', `<div class="prog">${upTo(m.seasons)}</div>`);
     });
-    const i = this.movies.findIndex((x) => x.id === m.id); if (i >= 0) this.movies[i] = m;
+    for (const L of [this.movies, this.past?.movies || []]) { const i = L.findIndex((x) => x.id === m.id); if (i >= 0) L[i] = m; }
   }
   loading(msg) { this.$('#main').innerHTML = `<div class="loading"><div class="spin"></div>${esc(msg)}</div>`; }
   show(t) {
@@ -194,6 +222,12 @@ class MvDiscover extends HTMLElement {
       this.batch = d.batch; this.movies = d.movies; this.setCounts(d.counts);
     }
     if (this.tab !== 'pick') return;
+    if (this.past) {
+      this.$('#main').innerHTML = `<p class="hint">An earlier batch (${this.past.n} of ${this.counts.batches}). Tap one you missed to mark it ${this.w.seen}; tap a marked one to change it or take it back.</p>
+        <div class="grid">${this.past.movies.map((m) => this.tile(m)).join('')}</div>`;
+      this.setCounts();
+      return;
+    }
     this.$('#main').innerHTML = `<p class="hint">Tap every ${this.w.one} you’ve ${this.w.seen}; rate it if you like${this.kind === 'tv' ? ', and pick how many seasons if you haven’t finished it' : ''}. Anything you don’t tap counts as not ${this.w.seen} and won’t come back. Want to watch one? Press and hold it.</p>
       <div class="grid">${this.movies.map((m) => this.tile(m)).join('')}</div>`;
     this.setCounts();
@@ -288,7 +322,7 @@ class MvDiscover extends HTMLElement {
   // Redraw a tile that just went onto a watchlist (greyed, "On your watchlist").
   markListed(m) {
     this.byId.set(m.id, m);
-    const i = this.movies.findIndex((x) => x.id === m.id); if (i >= 0) this.movies[i] = m;
+    for (const L of [this.movies, this.past?.movies || []]) { const i = L.findIndex((x) => x.id === m.id); if (i >= 0) L[i] = m; }
     this.shadowRoot.querySelectorAll(`.tile[data-id="${m.id}"]`).forEach((el) => {
       const tmp = document.createElement('div'); tmp.innerHTML = this.tile(m); el.replaceWith(tmp.firstElementChild);
     });

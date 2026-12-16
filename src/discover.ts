@@ -291,6 +291,17 @@ export class Discover {
     const movies = await Promise.all((JSON.parse(b.ids) as number[]).map((i) => this.movie(kind, i)));
     return { kind, batch: b.id, movies: movies.map((m) => this.card(me.id, kind, m, rec)), counts: this.counts(me.id, kind) };
   }
+  // Going back through earlier batches (to fix a slip): the closed batch just before (or after) a batch id. null after the
+  // newest closed one: back to the open batch. Marking there works as anywhere: seen, or back to not seen.
+  async past(me: Person, kind: Kind, from: number, dir: 'prev' | 'next') {
+    const b = this.db.prepare(`SELECT id, ids FROM discover_batch WHERE person_id = ? AND kind = ? AND closed IS NOT NULL AND id ${dir === 'prev' ? '< ? ORDER BY id DESC' : '> ? ORDER BY id'} LIMIT 1`)
+      .get(me.id, kind, from) as { id: number; ids: string } | undefined;
+    if (!b) return null;
+    const n = (this.db.prepare('SELECT count(*) AS n FROM discover_batch WHERE person_id = ? AND kind = ? AND closed IS NOT NULL AND id <= ?').get(me.id, kind, b.id) as { n: number }).n;
+    const rec = this.record(me.id, kind);
+    const movies = await Promise.all((JSON.parse(b.ids) as number[]).map((i) => this.movie(kind, i)));
+    return { batch: b.id, n, movies: movies.map((m) => this.card(me.id, kind, m, rec)), counts: this.counts(me.id, kind) };
+  }
   async search(me: Person, kind: Kind, q: string) {
     const res = await this.tmdb.get(`/search/${kind}`, { query: q, include_adult: 'false' });
     const ids = this.store(kind, (res.results || []).slice(0, 24));

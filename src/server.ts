@@ -244,6 +244,10 @@ export function makeServer(o: Options) {
       if (r.link) linkTitle(r.link);
       return done({ already: !!r.already, movie: discover.card(me.id, kind, await discover.movie(kind, id)) });
     }
+    if (p === '/api/discover/past') {
+      const from = Math.round(+(url.searchParams.get('from') || 0));
+      return json(req, res, 200, { past: await discover.past(me, kind, from, url.searchParams.get('dir') === 'next' ? 'next' : 'prev') });
+    }
     if (p === '/api/discover/seasons') {
       const id = Math.round(+(url.searchParams.get('id') || 0));
       if (!(id > 0)) throw new Bad('Which one?');

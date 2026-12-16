@@ -19,7 +19,7 @@ phones, foldable on wide screens) has everything, including Discover, People and
   us", "I've seen it too", recommending to someone (they get a notification), show seasons and progress, comments,
   undo for everything, live updates on every open phone.
 - **Discover**, for movies and for shows: batches of 20 posters chosen for you. Tap what you've seen (it goes straight
-  onto your list as watched; a show as finished, or "up to season N" if you're partway: those seasons go in its log and it shows as watching) and rate it; the rest won't come back. Press and hold one (or right-click it) to put it on your watchlist or Together's instead. The picks start with well-known movies and mix in more niche ones that fit your taste
+  onto your list as watched; a show as finished, or "up to season N" if you're partway: those seasons go in its log and it shows as watching) and rate it; the rest won't come back. ← Back (and Older/Newer) goes through earlier batches to fix a slip. Press and hold one (or right-click it) to put it on your watchlist or Together's instead. The picks start with well-known movies and mix in more niche ones that fit your taste
   (genres, decades, languages, TMDB recommendations of what you've rated highly). See `src/discover.ts`.
 - **People**: each person's profile (ratings, genres, decades, directors, actors, favourites, how they compare with
   TMDB users) and a comparison of any two people (taste match, shared favourites and disagreements, each expandable to every title both have rated, loading as you scroll; who recommends better).
