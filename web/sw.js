@@ -4,7 +4,7 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { title: 'Movies', body: e.data?.text() || '' }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Movies', { body: d.body || '', tag: d.tag, data: { url: d.url || '/' }, icon: '/icon-192.png', badge: '/icon-192.png' }));
+  e.waitUntil(self.registration.showNotification(d.title || 'Movies', { body: d.body || '', tag: d.tag, data: { url: d.url || '/' }, icon: '/icon-192.png?v=2', badge: '/icon-192.png?v=2' }));
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
