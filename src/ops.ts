@@ -284,8 +284,22 @@ export function move(c: Ctx, id: number, to: string, both = false): { undo: stri
       }
     } else {
       const target = mustPerson(db, to);
-      const s = snap(db, [id]);
       const rec = people(db).some((p) => p.id === me.id) ? me.id : target.id;
+      // Recommending something I've watched (or started): it stays on my list, with my watch and rating, and a fresh
+      // copy goes on their watchlist. Only a title I haven't touched yet moves over whole.
+      const history = !!db.prepare('SELECT 1 FROM watch WHERE entry_id = ? UNION ALL SELECT 1 FROM season_done WHERE entry_id = ?').get(id, id)
+        || !!e.started_on || !!(db.prepare('SELECT progress FROM entry WHERE id = ?').get(id) as { progress: string | null }).progress;
+      if (rec !== target.id && history) {
+        const theirs = db.prepare(`SELECT 1 FROM entry WHERE list = ? AND (owner_id = ? OR owner_id IS NULL) AND title_id IN (${sameTitles(db, e.title_id).join(',')})`).get(e.list, target.id);
+        if (theirs) throw new Bad(`“${titleName(db, e.title_id)}” is already on ${target.name}’s list`);
+        const maxPos = (db.prepare('SELECT IFNULL(MAX(pos), 0) AS m FROM entry WHERE list = ?').get(e.list) as { m: number }).m;
+        const nid = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(e.list, e.title_id, target.id, rec, today(), me.id, maxPos + 1).lastInsertRowid);
+        token = keep({ ids: [], created: [nid], rows: { entry: [], watch: [], rating: [], season_done: [], comment: [] } });
+        c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${nid}` });
+        return;
+      }
+      const s = snap(db, [id]);
       db.prepare('UPDATE entry SET owner_id = ?, recommended_by = ? WHERE id = ?').run(target.id, rec, id);
       db.prepare('DELETE FROM rating WHERE entry_id = ? AND IFNULL(person_id, 0) != ?').run(id, target.id);
       touch(db, id);

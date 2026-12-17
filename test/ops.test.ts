@@ -75,6 +75,25 @@ test('recommending notifies the recipient; your own pick does not', () => {
   assert.equal(c.notices.length, 1);
 });
 
+test('recommending something I’ve watched keeps it on my list and puts a fresh copy on their watchlist', () => {
+  const { db, ann, ben, as } = setup();
+  const mine = ops.create(as(ann), { ...movie(7), to: 'Ann', watched: ['2026-12-01'], rating: 4 }).id;
+  const c = as(ann);
+  const r = ops.move(c, mine, 'Ben');
+  const L = allLists(db).movies;
+  const a = L.find((e) => e.id === mine)!, b = L.find((e) => e.to === 'Ben')!;
+  assert.equal(a.to, 'Ann'); assert.deepEqual(a.watched, ['2026-12-01']); assert.equal(a.rating, 4);
+  assert.equal(b.from, 'Ann'); assert.deepEqual(b.watched, []); assert.ok(!b.wq); assert.equal(b.rating, 0);
+  assert.equal(c.notices.length, 1); assert.equal(c.notices[0].to, ben.id);
+  assert.throws(() => ops.move(as(ann), mine, 'Ben'), /already on Ben/);
+  ops.undo(db, r.undo);
+  assert.equal(allLists(db).movies.length, 1);
+  // Not watched yet: it moves over whole, as before.
+  const want = ops.create(as(ann), { ...movie(8), to: 'Ann' }).id;
+  ops.move(as(ann), want, 'Ben');
+  assert.equal(getEntry(db, want)!.to, 'Ben');
+});
+
 test('just me: a watched copy for me, the Together title becomes the other’s to-watch', () => {
   const { db, ann, as } = setup();
   const t = ops.create(as(ann), movie(5)).id;
