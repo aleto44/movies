@@ -1298,6 +1298,9 @@ const STATS_STYLE = `
   .meter { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; margin: 10px 0 4px; }
   .meter i { display: block; height: 100%; border-radius: 0 5px 5px 0; }
   .pairs { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 14px 0 4px; color: var(--fg2); font-weight: 700; }
+  .kseg { display: flex; justify-content: center; gap: 4px; margin: 8px auto 4px; padding: 4px; width: fit-content; border-radius: 999px; background: var(--card-bg); border: 1px solid var(--line); }
+  .kseg button { border: 0; border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 14px; font-weight: 700; background: none; color: var(--fg2); cursor: pointer; }
+  .kseg button.on { background: var(--a); color: #fff; }
   .psel { font: inherit; font-size: 16px; font-weight: 700; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card-bg); color: var(--fg); }
   .pills { display: flex; flex-wrap: wrap; gap: 6px; }
   .pills span { font-size: 13px; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 7%, transparent); }
@@ -1328,6 +1331,8 @@ class MvStats extends HTMLElement {
     root.addEventListener('click', (ev) => {
       const xp = ev.composedPath().find((n) => n.dataset?.xp);
       if (xp) return this.toggleCmp(xp.dataset.xp);
+      const ckb = ev.composedPath().find((n) => n.dataset?.ck);
+      if (ckb) { this._cmpKind = ckb.dataset.ck; try { localStorage.setItem('mv-cmp-kind', this._cmpKind); } catch (e) { /* */ } this.render(); return; }
       const el = ev.composedPath().find((n) => n.dataset?.v || n.dataset?.tip);
       if (!el) return;
       if (el.dataset.v) { this._view = el.dataset.v; try { localStorage.setItem('mv-people-view', this._view); } catch (e) { /* */ } this.render(); return; }
@@ -1427,10 +1432,10 @@ class MvStats extends HTMLElement {
     return ks.map((k) => [k, c[k]]);
   }
   // Titles both people have rated: a Together item with both ratings, or each person's own copy.
-  pairs(A, B) {
+  pairs(A, B, kinds = ['movies', 'shows']) {
     const out = [];
     const same = (a, b) => (a.tmdb && b.tmdb ? a.tmdb === b.tmdb : norm(a.title) === norm(b.title));
-    for (const kind of ['movies', 'shows']) {
+    for (const kind of kinds) {
       const L = this._data?.[kind] || [];
       for (const i of L) {
         if (!i.done) continue;
@@ -1440,9 +1445,9 @@ class MvStats extends HTMLElement {
     }
     return out;
   }
-  recs(A, B) {
+  recs(A, B, kinds = ['movies', 'shows']) {
     return [[A, B], [B, A]].map(([from, to]) => {
-      const L = [...(this._data?.movies || []), ...(this._data?.shows || [])].filter((i) => i.from === from && i.to === to);
+      const L = kinds.flatMap((k) => this._data?.[k] || []).filter((i) => i.from === from && i.to === to);
       const w = L.filter((i) => i.done), r = w.filter((i) => i.rating);
       return { from, to, n: L.length, watched: w.length, avg: r.length ? r.reduce((n, i) => n + i.rating, 0) / r.length : 0, rated: r.length, best: r.sort((a, b) => b.rating - a.rating)[0] };
     });
@@ -1489,7 +1494,7 @@ class MvStats extends HTMLElement {
       return `<button class="view ${on ? 'on' : ''}" data-v="${esc(v)}" style="${v === 'compare' ? '' : `--vc:${this.col(v)}`}"><span class="top">${top}</span><span class="nm">${nm}</span><span class="sub">${sub}</span></button>`;
     }).join('')}</div>`;
     if (!this._data) { this.$('hero').innerHTML = this.hero('People', 'Loading…', []); this.$('body').innerHTML = ''; return; }
-    try { this.$('body').innerHTML = this._view === 'compare' ? this.pairPicker() + this.usHTML(...this._pair) : this.personHTML(this._view); this.watchMore(); }
+    try { this.$('body').innerHTML = this._view === 'compare' ? this.pairPicker() + this.kindPicker() + this.usHTML(...this._pair) : this.personHTML(this._view); this.watchMore(); }
     catch (e) { console.error('mv-people', e); this.$('body').innerHTML = `<div class="empty"><b>⚠️</b>${esc(e.message)}</div>`; }
   }
   // Compare's long lists: expand/collapse, and load 30 more whenever the end of the list scrolls into view.
@@ -1568,24 +1573,35 @@ class MvStats extends HTMLElement {
   }
 
   // Two people side by side (Compare). "Together" here is the household's Together list.
+  // The All / Movies / Shows switch over Compare (remembered on this device).
+  kindPicker() {
+    const k = this.cmpKind();
+    return `<div class="kseg">${[['all', 'All'], ['movies', '🎬 Movies'], ['shows', '📺 Shows']].map(([v, l]) => `<button data-ck="${v}" class="${k === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  }
+  cmpKind() {
+    if (this._cmpKind === undefined) { try { this._cmpKind = localStorage.getItem('mv-cmp-kind') || 'all'; } catch (e) { this._cmpKind = 'all'; } }
+    return ['all', 'movies', 'shows'].includes(this._cmpKind) ? this._cmpKind : 'all';
+  }
   usHTML(A, B) {
     const y = this.today().slice(0, 4);
-    const tm = (this._data.movies || []).filter((i) => i.view === 'us' && i.done), ts = (this._data.shows || []).filter((i) => i.view === 'us' && i.done);
-    const pr = this.pairs(A, B);
+    const ck = this.cmpKind(), kinds = ck === 'all' ? ['movies', 'shows'] : [ck];
+    const titles = ck === 'movies' ? 'movies' : ck === 'shows' ? 'shows' : 'titles';
+    const tm = ck === 'shows' ? [] : (this._data.movies || []).filter((i) => i.view === 'us' && i.done);
+    const ts = ck === 'movies' ? [] : (this._data.shows || []).filter((i) => i.view === 'us' && i.done);
+    const pr = this.pairs(A, B, kinds);
     const mad = pr.length ? pr.reduce((n, x) => n + Math.abs(x.a - x.b), 0) / pr.length : 0;
     const bias = pr.length ? pr.reduce((n, x) => n + (x.a - x.b), 0) / pr.length : 0;
     const match = pr.length ? Math.round(100 * (1 - mad / 4.5)) : 0;
-    const both = this._data.movies.filter((i) => i.done && (i.view === 'us'));
-    this.$('hero').innerHTML = this.hero(`${A} & ${B}`, 'How these two tastes compare', [
-      [tm.length, 'movies together'],
-      [`${this.fmtH(tm.reduce((n, i) => n + (i.runtime || 0), 0))}h`, 'together'],
+    const both = tm;
+    this.$('hero').innerHTML = this.hero(`${A} & ${B}`, `How these two tastes compare${ck === 'all' ? '' : ` · ${titles} only`}`, [
+      ...(ck !== 'shows' ? [[tm.length, 'movies together'], [`${this.fmtH(tm.reduce((n, i) => n + (i.runtime || 0), 0))}h`, 'together']] : []),
       [tm.filter((i) => this.watchedIn(i, y)).length + ts.filter((i) => this.watchedIn(i, y)).length, `together in ${y}`],
-      [ts.length, 'shows finished'],
+      ...(ck !== 'movies' ? [[ts.length, 'shows finished together']] : []),
       [pr.length ? `${match}%` : '–', 'taste match'],
     ]);
     const out = [];
     const nm = (p) => (this.me() === p ? 'you' : p);
-    out.push(this.card('Taste match', pr.length ? `On the ${pr.length} titles you’ve both rated` : 'Rate a few of the same movies to see this',
+    out.push(this.card('Taste match', pr.length ? `On the ${pr.length} ${titles} you’ve both rated` : `Rate a few of the same ${ck === 'shows' ? 'shows' : 'movies'} to see this`,
       pr.length ? `<div class="big">${match}%<small>${mad.toFixed(1)}★ apart on average</small></div><div class="meter"><i style="width:${match}%;background:linear-gradient(90deg, ${this.col(A)}, ${this.col(B)})"></i></div>
         <div class="note">${Math.abs(bias) < 0.1 ? 'Neither of you rates higher than the other.' : `${bias > 0 ? A : B} rates ${Math.abs(bias).toFixed(1)}★ higher than ${bias > 0 ? B : A} on average.`}</div>` : ''));
     // Collapsed: the top few. Expanded ("Show all"): every title you've both rated, in the same order, loading as you scroll.
@@ -1598,7 +1614,7 @@ class MvStats extends HTMLElement {
     const row = (x) => this.trow(x.i, esc(x.i.year || ''), two(x));
     this._cmp = { love: { all: byLove, row }, dis: { all: byGap, row } };
     this._cmpOpen ??= new Map();
-    const pairKey = `${A}|${B}`;
+    const pairKey = `${A}|${B}|${ck}`;
     if (this._cmpPair !== pairKey) { this._cmpOpen.clear(); this._cmpPair = pairKey; }
     const list = (k, top, empty, subTop, subAll) => {
       const all = this._cmp[k].all, n = this._cmpOpen.get(k);
@@ -1609,21 +1625,24 @@ class MvStats extends HTMLElement {
         + (n && n < all.length ? `<div class="more" data-more="${k}"></div>` : '')
         + (more ? `<button class="xp" data-xp="${k}">${n ? 'Show less ▴' : `Show all ${all.length} ▾`}</button>` : '')];
     };
-    const L = list('love', love, 'Nothing both rated 4½★+ yet.', '4½★ or more from both', `All ${byLove.length} you’ve both rated, most loved first`);
-    const D = list('dis', dis, 'You agree on everything so far.', '1★ or more apart', `All ${byGap.length} you rated differently, furthest apart first`);
+    const L = list('love', love, 'Nothing both rated 4½★+ yet.', '4½★ or more from both', `All ${byLove.length} ${titles} you’ve both rated, most loved first`);
+    const D = list('dis', dis, 'You agree on everything so far.', '1★ or more apart', `All ${byGap.length} ${titles} you rated differently, furthest apart first`);
     out.push(`<div class="sgrid">${this.card('You both loved', L[0], L[1])}${this.card('Biggest disagreements', D[0], D[1])}</div>`);
     // Genres side by side: the share of each person's watched movies and shows.
-    const profs = [A, B].map((p) => this.profile(p));
+    const profs = [A, B].map((p) => {
+      const w = kinds.flatMap((k) => this.record(k, p)).filter((i) => i.done);
+      return { w, genres: this.tally(w.filter((i) => this.cr(i)), (i) => this.cr(i).genres, p) };
+    });
     const all = new Map();
-    profs.forEach((s, n) => { const tot = s.mw.length + s.sw.length || 1; for (const g of s.genres) { const e = all.get(g.k) || { k: g.k, v: [0, 0], n: 0 }; e.v[n] = (g.n / tot) * 100; e.n += g.n; all.set(g.k, e); } });
+    profs.forEach((s, n) => { const tot = s.w.length || 1; for (const g of s.genres) { const e = all.get(g.k) || { k: g.k, v: [0, 0], n: 0 }; e.v[n] = (g.n / tot) * 100; e.n += g.n; all.set(g.k, e); } });
     const rows = [...all.values()].sort((a, b) => b.n - a.n).slice(0, 8);
-    if (rows.length) out.push(this.card('Genres side by side', 'Share of each person’s watched movies and shows', this.pairBars(rows, [A, B])));
-    const rc = this.recs(A, B);
+    if (rows.length) out.push(this.card('Genres side by side', `Share of each person’s watched ${ck === 'all' ? 'movies and shows' : titles}`, this.pairBars(rows, [A, B])));
+    const rc = this.recs(A, B, kinds);
     out.push(this.card('Who recommends better', 'Recommendations to each other: how many got watched, and how they were rated', `<div class="tl">${rc.map((r) =>
       `<div class="tr"><span class="ps" style="background:none;height:auto">${this.av(r.from)}</span><span class="tt"><b>${esc(r.from)} → ${esc(r.to)}</b><small>${r.n} recommended · ${r.watched} watched${r.best ? ` · best: ${esc(r.best.title)}` : ''}</small></span><span class="rr">${r.rated ? `${this.stars(Math.round(r.avg * 2) / 2)}<small style="color:var(--fg2)">${r.avg.toFixed(1)} avg</small>` : '<small style="color:var(--fg2)">none rated yet</small>'}</span></div>`).join('')}</div>`));
     // Directors you both watch.
     const dirs = this.tally(both.filter((i) => this.cr(i)), (i) => this.cr(i).directors).filter((e) => e.n >= 2).sort((a, b) => b.n - a.n).slice(0, 6);
-    if (dirs.length) out.push(this.card('Our directors', 'Watched together, 2+ movies', this.hbars(dirs, '#8b5cf6')));
+    if (dirs.length && ck !== 'shows') out.push(this.card('Our directors', 'Watched together, 2+ movies', this.hbars(dirs, '#8b5cf6')));
     // Holiday traditions.
     const trad = [['christmas', '🎄 Christmas'], ['halloween', '🎃 Halloween']].map(([k, label]) => {
       const L = this._data[k] || [];
@@ -1633,7 +1652,7 @@ class MvStats extends HTMLElement {
       return `<div><div class="hs" style="margin:0 0 6px"><b style="color:var(--fg)">${label}</b> · ${L.length} on the list · ${all.size} ${all.size === 1 ? 'year' : 'years'} tracked</div>
         ${top.length ? `<div class="tl">${top.map((i) => this.trow(i, `${yrs(i)} ${yrs(i) === 1 ? 'year' : 'years'} running`, this.stars(i.rating))).join('')}</div>` : '<div class="note">No watches logged yet.</div>'}</div>`;
     });
-    out.push(this.card('Traditions', 'Holiday movies you come back to', `<div class="sgrid" style="gap:14px">${trad.join('')}</div>`));
+    if (ck !== 'shows') out.push(this.card('Traditions', 'Holiday movies you come back to', `<div class="sgrid" style="gap:14px">${trad.join('')}</div>`));
     return out.join('');
   }
 }
