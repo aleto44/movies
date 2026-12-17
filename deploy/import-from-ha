@@ -2,9 +2,11 @@
 """Copies the Home Assistant Movies dashboard into the Movies app (one way; Home Assistant isn't changed).
 
   sudo /srv/services/movies/import-from-ha            show what Home Assistant has (nothing changes)
-  sudo /srv/services/movies/import-from-ha --apply    replace every list in the Movies app with Home Assistant's
+  sudo /srv/services/movies/import-from-ha --apply --replace-the-apps-lists
+                                                     replace every list in the Movies app with Home Assistant's
 
-While both exist side by side, --apply throws away anything done in the Movies app since the last import. Needs sudo
+The Home Assistant dashboard is retired (read-only); the Movies app is the record. --apply throws away everything done
+in the app since the last import, so it also needs --replace-the-apps-lists. Needs sudo
 for the HA token (/root/homeassistant-token) and the dashboard's caches in HA's config folder (read only).
 See README.md, "Copying from Home Assistant".
 """
@@ -43,6 +45,10 @@ for k, v in data["lists"].items():
 if "--apply" not in sys.argv:
     print("nothing changed; --apply copies them into the Movies app (replacing what it has)")
     sys.exit(0)
+if "--replace-the-apps-lists" not in sys.argv:
+    print("refusing: the Movies app is the record now and this would replace its lists with Home Assistant's old copy.")
+    print("If you really mean it, add --replace-the-apps-lists.")
+    sys.exit(1)
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(data, f)
 os.chown(OUT, 1000, 1000)
