@@ -94,6 +94,62 @@ test('recommending something I’ve watched keeps it on my list and puts a fresh
   assert.equal(getEntry(db, want)!.to, 'Ben');
 });
 
+test('“My list” on something watched together: the other person keeps it, with date, stars and comments', () => {
+  const { db, ann, ben, as } = setup();
+  const id = ops.create(as(ann), { ...movie(20), watched: ['2026-12-01'], ratings: { Ann: 4, Ben: 5 } }).id;
+  ops.addComment(as(ben), id, 'again soon');
+  const before = getEntry(db, id)!;
+  const c = as(ann);
+  const r = ops.move(c, id, 'Ann');
+  const L = allLists(db).movies, mine = getEntry(db, id)!, his = L.find((e) => e.to === 'Ben')!;
+  assert.equal(L.length, 2); assert.equal(c.notices.length, 0);
+  assert.equal(mine.to, 'Ann'); assert.equal(mine.rating, 4); assert.deepEqual(mine.watched, ['2026-12-01']);
+  assert.equal(his.from, 'Ben'); assert.equal(his.rating, 5); assert.deepEqual(his.watched, ['2026-12-01']);
+  assert.equal(his.added, before.added); assert.equal(his.comments[0].text, 'again soon'); assert.equal(mine.comments.length, 1);
+  ops.undo(db, r.undo);
+  assert.deepEqual(allLists(db).movies, [before], 'undo: one Together title again, as it was');
+  // And back to Together by hand: one title again, both ratings.
+  ops.move(as(ann), id, 'Ann'); ops.move(as(ann), id, 'us');
+  assert.equal(allLists(db).movies.length, 1); assert.deepEqual(getEntry(db, id)!.ratings, { Ann: 4, Ben: 5 });
+});
+
+test('“My list” on a show in progress, dropped, or rated: the others keep theirs; one not touched yet moves over whole', () => {
+  const { db, ann, ben, as } = setup();
+  const show = (title: string, p: ops.Patch) => { const id = ops.create(as(ann), { list: 'shows', title }).id; ops.patch(as(ann), id, p); return id; };
+  const his = (title: string) => allLists(db).shows.find((e) => e.to === 'Ben' && e.title === title);
+  ops.move(as(ann), show('Going', { started: '2026-11-01', progress: 'S2 E3', log: { 1: '2026-11-20' } }), 'Ann');
+  const g = his('Going')!;
+  assert.equal(g.started, '2026-11-01'); assert.equal(g.progress, 'S2 E3'); assert.deepEqual(g.log, { 1: '2026-11-20' });
+  ops.move(as(ann), show('Stopped', { dropped: '2026-11-05' }), 'Ann');
+  assert.equal(his('Stopped')!.dropped, '2026-11-05');
+  ops.move(as(ann), show('Rated', { ratings: { Ben: 2 } }), 'Ann');
+  assert.equal(his('Rated')!.rating, 2);
+  ops.move(as(ann), show('Untouched', {}), 'Ann');
+  assert.equal(his('Untouched'), undefined);
+  // Ben has his own copy already: no second one.
+  const t = ops.create(as(ann), { ...movie(21), watched: ['2026-12-01'] }).id;
+  const own = ops.create(as(ben), { ...movie(21), to: 'Ben' }).id;
+  ops.move(as(ann), t, 'Ann');
+  assert.deepEqual(allLists(db).movies.filter((e) => e.to === 'Ben').map((e) => e.id), [own]);
+});
+
+test('“My list” on something the other person watched, dropped or rated on their own puts a fresh copy on my watchlist', () => {
+  const { db, ann, ben, as } = setup();
+  const his = ops.create(as(ben), { ...movie(22), to: 'Ben', watched: ['2026-12-01'], rating: 5 }).id;
+  const before = getEntry(db, his)!, c = as(ann);
+  const r = ops.move(c, his, 'Ann');
+  assert.deepEqual(getEntry(db, his), before);
+  const mine = allLists(db).movies.find((e) => e.to === 'Ann')!;
+  assert.equal(mine.from, 'Ann'); assert.deepEqual(mine.watched, []); assert.ok(!mine.wq); assert.equal(mine.rating, 0);
+  assert.equal(c.notices.length, 0);
+  ops.undo(db, r.undo);
+  assert.deepEqual(allLists(db).movies, [before]);
+  const show = ops.create(as(ben), { list: 'shows', title: 'Stopped', to: 'Ben' }).id;
+  ops.patch(as(ben), show, { dropped: '2026-11-05' });
+  ops.move(as(ann), show, 'Ann');
+  assert.equal(getEntry(db, show)!.to, 'Ben'); assert.equal(allLists(db).shows.find((e) => e.to === 'Ann')!.dropped, '');
+});
+
 test('just me: a watched copy for me, the Together title becomes the other’s to-watch', () => {
   const { db, ann, as } = setup();
   const t = ops.create(as(ann), movie(5)).id;

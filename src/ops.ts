@@ -275,8 +275,26 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
   return { undo: token };
 }
 
+// A Together title is about to become someone's own: person p keeps the same record on their own list (when watched, how
+// far, their stars, the comments), unless they already have one of their own there. Returns the copy's id.
+function keepOwn(db: DB, e: Raw, p: Person): number | undefined {
+  if (db.prepare(`SELECT 1 FROM entry WHERE list = ? AND owner_id = ? AND title_id IN (${sameTitles(db, e.title_id).join(',')})`).get(e.list, p.id)) return undefined;
+  const id = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, started_on, progress, dropped, dropped_on, note, pos)
+    SELECT list, title_id, ?, ?, added_on, added_by, started_on, progress, dropped, dropped_on, note, pos FROM entry WHERE id = ?`).run(p.id, p.id, e.id).lastInsertRowid);
+  for (const [table, cols] of [['watch', 'watched_on'], ['season_done', 'season, finished_on'], ['comment', 'person_id, author, at, body']]) {
+    db.prepare(`INSERT INTO ${table} (entry_id, ${cols}) SELECT ?, ${cols} FROM ${table} WHERE entry_id = ? ORDER BY rowid`).run(id, e.id);
+  }
+  setRating(db, id, p.id, ratingOf(db, e.id, p.id));
+  // What they marked in Discover goes with their copy: taking it back there must not touch the other person's.
+  db.prepare('UPDATE discover_mark SET entry_id = ? WHERE person_id = ? AND entry_id = ?').run(id, p.id, e.id);
+  db.prepare(`UPDATE discover_mark SET watch_id = (SELECT MIN(id) FROM watch WHERE entry_id = ?)
+    WHERE person_id = ? AND watch_id IN (SELECT id FROM watch WHERE entry_id = ?)`).run(id, p.id, e.id);
+  return id;
+}
+
 // Moving between Together and the two people's lists. To a person: from me (my own pick, or my recommendation).
 // Ratings already belong to people: moving to Together keeps the owner's; to a person keeps only theirs.
+// Each person's list is their own record, so a title with history never leaves anyone else's list this way.
 export function move(c: Ctx, id: number, to: string, both = false): { undo: string } {
   const { db, me } = c;
   let token = '';
@@ -301,21 +319,25 @@ export function move(c: Ctx, id: number, to: string, both = false): { undo: stri
     } else {
       const target = mustPerson(db, to);
       const rec = people(db).some((p) => p.id === me.id) ? me.id : target.id;
-      // Recommending something I've watched (or started): it stays on my list, with my watch and rating, and a fresh
-      // copy goes on their watchlist. Only a title I haven't touched yet moves over whole.
+      const at = db.prepare('SELECT progress, dropped FROM entry WHERE id = ?').get(id) as { progress: string | null; dropped: number };
       const history = !!db.prepare('SELECT 1 FROM watch WHERE entry_id = ? UNION ALL SELECT 1 FROM season_done WHERE entry_id = ?').get(id, id)
-        || !!e.started_on || !!(db.prepare('SELECT progress FROM entry WHERE id = ?').get(id) as { progress: string | null }).progress;
-      if (rec !== target.id && history) {
+        || !!e.started_on || !!at.progress;
+      const mustKeep = (p: number) => history || !!at.dropped || !!ratingOf(db, id, p);
+      // Recommending something I've watched (or started, dropped, rated): it stays on my list, with my watch and rating,
+      // and a fresh copy goes on their watchlist. The same when I put something from their list on mine. Only a title
+      // nobody has touched yet moves over whole.
+      if (e.owner_id && e.owner_id !== target.id ? mustKeep(e.owner_id) : rec !== target.id && history) {
         const theirs = db.prepare(`SELECT 1 FROM entry WHERE list = ? AND (owner_id = ? OR owner_id IS NULL) AND title_id IN (${sameTitles(db, e.title_id).join(',')})`).get(e.list, target.id);
         if (theirs) throw new Bad(`“${titleName(db, e.title_id)}” is already on ${target.name}’s list`);
         const maxPos = (db.prepare('SELECT IFNULL(MAX(pos), 0) AS m FROM entry WHERE list = ?').get(e.list) as { m: number }).m;
         const nid = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`)
           .run(e.list, e.title_id, target.id, rec, today(), me.id, maxPos + 1).lastInsertRowid);
         token = keep({ ids: [], created: [nid], rows: { entry: [], watch: [], rating: [], season_done: [], comment: [] } });
-        c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${nid}` });
+        if (rec !== target.id) c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${nid}` });
         return;
       }
       const s = snap(db, [id]);
+      if (!e.owner_id) s.created = others(db, target).filter((p) => mustKeep(p.id)).flatMap((p) => keepOwn(db, e, p) ?? []);
       db.prepare('UPDATE entry SET owner_id = ?, recommended_by = ? WHERE id = ?').run(target.id, rec, id);
       db.prepare('DELETE FROM rating WHERE entry_id = ? AND IFNULL(person_id, 0) != ?').run(id, target.id);
       touch(db, id);

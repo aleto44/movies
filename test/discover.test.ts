@@ -148,3 +148,18 @@ test('a show can be seen "up to season N" (still watching), changed, made the wh
   await d.mark(ctx(ann), 'tv', b.id, false, null);
   assert.deepEqual(show(b.id)!.log, { 1: '2026-01-05' });
 });
+
+test('after “My list” on a title watched together, taking my own Discover mark back leaves the other person’s record alone', async () => {
+  const { db, ps: [ann, ben], d, ctx } = setup();
+  const [a, b] = (await d.state(ben, 'movie')).movies;
+  // One Discover put on Ben's list, that then went to Together; one it ticked on Together.
+  await d.mark(ctx(ben), 'movie', a.id, true, 5);
+  const ea = allLists(db).movies[0].id;
+  ops.move(ctx(ben), ea, 'us');
+  const eb = ops.create(ctx(ann), { list: 'movies', title: b.title, tmdb: { type: 'movie', id: b.id } }).id;
+  await d.mark(ctx(ben), 'movie', b.id, true, null);
+  for (const e of [ea, eb]) ops.move(ctx(ann), e, 'Ann');
+  for (const m of [a, b]) await d.mark(ctx(ben), 'movie', m.id, false, null);
+  for (const e of [ea, eb]) { assert.equal(getEntry(db, e)?.to, 'Ann'); assert.ok(getEntry(db, e)!.wq); }
+  assert.ok(!allLists(db).movies.some((e) => e.to === 'Ben' && e.wq));
+});
