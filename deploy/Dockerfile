@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The Movies app's image, built from the repo root (movies-deploy: docker build -f deploy/Dockerfile .).
+# The Movies app's image, built from the repo root (docker build -f deploy/Dockerfile .).
 # Node runs the TypeScript directly.
 FROM node:24-bookworm-slim AS deps
 WORKDIR /deps

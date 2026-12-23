@@ -1,15 +1,13 @@
-# The Movies app on the server (installed from the repo's deploy/ by movies-deploy, which puts the commit's source in
-# ./src and its version in ./.env). Published on localhost only: `tailscale serve` (or another https proxy that sets
+# The Movies app on the server. A deploy builds the image, installs this file and puts the version in ./.env
+# (docs/deployment.md). Published on localhost only: `tailscale serve` (or another https proxy that sets
 # Tailscale-User-Login) is the way in.
 name: movies
 services:
   movies:
-    build:
-      context: ./src
-      dockerfile: deploy/Dockerfile
     image: movies:local
     container_name: movies
     restart: unless-stopped
+    init: true                                # so it stops at once, not after Docker's 10-second wait
     ports:
       - 127.0.0.1:${MOVIES_PORT:-8795}:8795
     volumes:

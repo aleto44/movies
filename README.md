@@ -59,8 +59,7 @@ without a Tailscale identity (e.g. on `127.0.0.1`), the app asks "who's this?" o
 - `backup PATH`: a consistent copy of the database while it runs.
 - `people`: who it knows (Settings in the app manages them).
 - `refresh-details`: fetch TMDB details again for every title.
-- `import-ha FILE`: replace every list with an export of a Home Assistant "watchlist" dashboard (`deploy/import-from-ha`
-  makes the export from Home Assistant's to-do lists).
+- `import-ha FILE`: replace every list with an export of a Home Assistant "watchlist" dashboard (its to-do lists as JSON).
 - `import-picker FILE NAME`: bring one person's answers over from the earlier stand-alone picker's SQLite file.
 
 ## Data
