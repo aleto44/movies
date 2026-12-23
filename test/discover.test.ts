@@ -161,5 +161,80 @@ test('after “My list” on a title watched together, taking my own Discover ma
   for (const e of [ea, eb]) ops.move(ctx(ann), e, 'Ann');
   for (const m of [a, b]) await d.mark(ctx(ben), 'movie', m.id, false, null);
   for (const e of [ea, eb]) { assert.equal(getEntry(db, e)?.to, 'Ann'); assert.ok(getEntry(db, e)!.wq); }
-  assert.ok(!allLists(db).movies.some((e) => e.to === 'Ben' && e.wq));
+  // Ben's own copies: what Discover ticked is unticked; the one that had gone to Together isn't Discover's to delete anymore.
+  assert.deepEqual(allLists(db).movies.filter((e) => e.to === 'Ben').map((e) => e.wq), [true, false]);
+});
+
+test('Discover only changes what’s mine: not a title that went to Together or to the other person', async () => {
+  const { db, ps: [ann, ben], d, ctx } = setup();
+  const [a, b, c] = (await d.state(ben, 'movie')).movies;
+  const at = (id: number) => allLists(db).movies.filter((x) => x.tmdb === `movie/${id}`);
+  // Put on Ben's list by Discover, then on Together, where Ann rates it.
+  await d.mark(ctx(ben), 'movie', a.id, true, 4);
+  ops.move(ctx(ann), at(a.id)[0].id, 'us');
+  ops.patch(ctx(ann), at(a.id)[0].id, { ratings: { Ann: 5 } });
+  // Ben had it already, Discover only ticked it; then Together.
+  const own = ops.create(ctx(ben), { list: 'movies', title: b.title, tmdb: { type: 'movie', id: b.id }, to: 'Ben' }).id;
+  await d.mark(ctx(ben), 'movie', b.id, true, null);
+  ops.move(ctx(ben), own, 'us');
+  // Unwatched again and recommended to Ann, who watches it.
+  await d.mark(ctx(ben), 'movie', c.id, true, null);
+  const ec = at(c.id)[0].id;
+  ops.patch(ctx(ben), ec, { watched: [], wq: false });
+  ops.move(ctx(ben), ec, 'Ann');
+  ops.patch(ctx(ann), ec, { watched: ['2026-12-20'], rating: 5 });
+  const before = [...at(a.id), ...at(b.id), ...at(c.id)];
+  assert.deepEqual(before.map((e) => e.to), ['', '', 'Ann']);
+  await d.mark(ctx(ben), 'movie', a.id, true, 3);
+  assert.deepEqual(at(a.id)[0].ratings, { Ann: 5, Ben: 3 }, 'rating it again: only his stars');
+  await d.mark(ctx(ben), 'movie', a.id, true, 4);
+  for (const m of [a, b, c]) await d.mark(ctx(ben), 'movie', m.id, false, null);
+  assert.deepEqual([...at(a.id), ...at(b.id), ...at(c.id)], before);
+  // Seen after all: his own this time.
+  await d.mark(ctx(ben), 'movie', c.id, true, 2);
+  assert.deepEqual(at(c.id).map((e) => [e.to, e.rating]), [['Ann', 5], ['Ben', 2]]);
+});
+
+test('Discover: seasons it logged stay on Together; after “Just me” the mark is about my copy', async () => {
+  const { db, ps: [ann, ben], d, ctx } = setup();
+  const [a, b, c] = (await d.state(ben, 'tv')).movies;
+  const at = (id: number, to: string) => allLists(db).shows.find((x) => x.tmdb === `tv/${id}` && x.to === to);
+  const own = ops.create(ctx(ben), { list: 'shows', title: b.title, tmdb: { type: 'tv', id: b.id }, to: 'Ben' }).id;
+  for (const x of [a, b, c]) await d.mark(ctx(ben), 'tv', x.id, true, null, 2);
+  ops.move(ctx(ann), own, 'us');                                                       // his own entry moves
+  const hers = ops.create(ctx(ann), { list: 'shows', title: c.title, tmdb: { type: 'tv', id: c.id }, to: 'Ann' }).id;
+  ops.move(ctx(ann), hers, 'us');                                                      // his own copy is merged in
+  for (const x of [b, c]) {
+    await d.mark(ctx(ben), 'tv', x.id, true, null, 1);
+    await d.mark(ctx(ben), 'tv', x.id, false, null);
+    assert.deepEqual(at(x.id, '')!.log, { 1: '', 2: '' });
+  }
+  const id = at(a.id, 'Ben')!.id;
+  ops.move(ctx(ann), id, 'us');
+  ops.patch(ctx(ann), id, { started: '2026-11-01', log: { 1: '', 2: '', 3: '2026-12-01' } });
+  ops.justMe(ctx(ben), id, 'Ben', { watched: ['2026-12-20'], rating: 4 });
+  const ann1 = getEntry(db, id)!;
+  assert.equal(ann1.to, 'Ann');
+  await d.mark(ctx(ben), 'tv', a.id, true, 5, null);
+  assert.equal(at(a.id, 'Ben')!.rating, 5); assert.deepEqual(at(a.id, 'Ben')!.watched, ['2026-12-20']);
+  await d.mark(ctx(ben), 'tv', a.id, false, null);
+  assert.deepEqual(getEntry(db, id), ann1);
+});
+
+test('undo brings back what Discover knew too: which entry, watch and seasons are its own', async () => {
+  const { db, ps: [ann, ben], d, ctx } = setup();
+  const [a, b] = (await d.state(ben, 'tv')).movies;
+  const t = ops.create(ctx(ann), { list: 'shows', title: b.title, tmdb: { type: 'tv', id: b.id } }).id;
+  await d.mark(ctx(ben), 'tv', a.id, true, 4, 2);
+  await d.mark(ctx(ben), 'tv', b.id, true, null);
+  const own = allLists(db).shows.find((e) => e.to === 'Ben')!.id;
+  const all = () => ['discover_mark', 'entry', 'watch', 'rating', 'season_done', 'comment'].map((x) => db.prepare(`SELECT * FROM ${x} ORDER BY 1, 2, 3`).all());
+  const before = all();
+  for (const change of [
+    () => ops.move(ctx(ann), own, 'us'), () => ops.move(ctx(ann), own, 'Ann'), () => ops.move(ctx(ann), t, 'Ann'), () => ops.move(ctx(ben), t, 'Ben'),
+    () => ops.justMe(ctx(ben), t, 'Ben', { watched: ['2026-12-20'] }), () => ops.remove(ctx(ben), own), () => ops.patch(ctx(ben), t, { watched: ['2026-12-01'] }),
+  ]) {
+    ops.undo(db, change().undo);
+    assert.deepEqual(all(), before, String(change));
+  }
 });

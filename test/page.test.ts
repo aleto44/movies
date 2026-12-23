@@ -161,3 +161,35 @@ test('the buttons still do the plain thing: tick, date, last season finishes the
   const e = entry(s);
   assert.equal(e.started, '2026-12-01'); assert.deepEqual(e.log, { 1: '2026-12-01', 2: '2026-12-08' }); assert.deepEqual(e.watched, ['2026-12-08']);
 });
+
+test('a holiday tick without a date adds nothing when the other person just gave this season’s date', async () => {
+  for (const list of ['christmas', 'halloween'] as const) {
+    const id = add(list, { watched: ['2020-12-24'] }), p = page(list, id), day = list === 'christmas' ? `${p.el.season + 1}-01-02` : `${p.el.season}-10-30`;
+    await p.tap('toggle');
+    byBen(id, { watchedAdd: [day] });
+    p.star(4);
+    await p.date('');
+    assert.deepEqual(entry(id).watched, ['2020-12-24', day]); assert.equal(entry(id).rating, 4);
+    // "Watched it again", day not known: that one does count.
+    p.look();
+    await p.tap('again'); await p.date('');
+    assert.equal(entry(id).watched.length, 3);
+  }
+});
+
+test('stars on someone’s own title stay theirs when it goes to Together meanwhile', async () => {
+  const id = add('movies', { to: 'Ben', watched: ['2026-12-01'] }), p = page('movies', id);
+  ops.move(as(ben), id, 'us');
+  await p.tap('rate', '4');
+  assert.deepEqual(entry(id).ratings, { Ben: 4 });
+});
+
+test('Undo says so when the other person changed it meanwhile, and leaves it alone', async () => {
+  const id = add('movies'), p = page('movies', id), said: string[] = [];
+  p.el.toast = (m: string) => said.push(m); p.el.hideToast = () => {};
+  await p.tap('toggle'); await p.date('2026-12-20');
+  byBen(id, { ratings: { Ben: 5 } });
+  await p.el.undo();
+  assert.match(said.at(-1)!, /^Couldn’t undo: .*changed since/);
+  assert.deepEqual(entry(id).ratings, { Ben: 5 }); assert.deepEqual(entry(id).watched, ['2026-12-20']);
+});

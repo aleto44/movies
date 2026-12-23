@@ -67,7 +67,7 @@ without a Tailscale identity (e.g. on `127.0.0.1`), the app asks "who's this?" o
 One SQLite file, normalized; `src/db.ts` has the schema with a comment on every table. Titles (with genres, credits,
 streaming providers) are shared; entries put a title on Together or a person's list; watches, ratings (per person),
 finished seasons and comments hang off entries; Discover keeps a TMDB candidate cache and each person's batches and
-answers, separately for movies and shows. The rules (one entry per person per title, merging into Together, "just me", holiday lists) live in
+answers, separately for movies and shows. The rules (one entry per person per title, merging into Together, "My list" never taking a title off anyone else's, "just me", holiday lists) live in
 `src/ops.ts`, each change one transaction with an undo token.
 
 ## Tests

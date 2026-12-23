@@ -365,6 +365,8 @@ class MvList extends HTMLElement {
     const body = { ...patch };
     for (const k of ['comments', 'from', 'to', 'uid', 'view']) delete body[k];
     if (rename) body.title = rename;
+    // On someone's own list, say whose stars: it may have gone to Together by now.
+    if (it.to && body.rating !== undefined) { body.ratings = { [it.to]: body.rating }; delete body.rating; }
     try { const r = await api('PATCH', `/api/entries/${it.id}`, body); this._undo = r.undo; }
     catch (e) { this.toast(`Couldn’t save: ${e.message || e}`); throw e; }
   }
@@ -733,7 +735,7 @@ class MvList extends HTMLElement {
           try { await this.call('POST', `/api/entries/${it.id}/just-me`, { who: split, watched: d ? [d] : [], wq: !d, rating: rp.rating }); } catch (e) { return; }
           return this.toast(`${verb[0].toUpperCase() + verb.slice(1)} “${it.title}”${d ? ` · ${fmtD(d)}` : ''}. ${rest.length === 1 ? `It’s still on ${rest[0]}’s watchlist` : 'It stays on Together for the others'}`, true);
         }
-        if (this._kind === 'holiday') await this.save(it, { watchedAdd: [d || String(this.season)], ...rp });
+        if (this._kind === 'holiday') await this.save(it, { ...(d ? { watchedAdd: [d] } : { seasonSeen: String(this.season) }), ...rp });
         // On Together, the server merges our own copies of it in.
         else await this.save(it, { ...this.finished(d), dropped: '', ...(this._kind === 'shows' ? this.startedBy(uid, d) : {}), ...rp });
         this.toast(`${verb[0].toUpperCase() + verb.slice(1)} “${it.title}”${d ? ` · ${fmtD(d)}` : ''} 🎉`, !this._undo ? false : true);
@@ -769,7 +771,7 @@ class MvList extends HTMLElement {
       const from = x === 'us' ? '' : this._people.includes(me) ? me : to;
       this._open.delete(uid);
       try { await this.moveTo(it, x); } catch (e) { return this.toast(`Couldn’t move it: ${e.message || e}`); }
-      return this.toast(x === 'us' ? `“${it.title}” moved to Together` : from === to ? `“${it.title}” moved to ${this.isMe(to) ? 'your' : `${to}’s`} list`
+      return this.toast(x === 'us' ? `“${it.title}” moved to Together` : from === to ? `“${it.title}” is on ${this.isMe(to) ? 'your' : `${to}’s`} own list now`
         : `Recommended “${it.title}” to ${to}`, true);
     }
     if (a === 'cmt') {
@@ -1071,7 +1073,10 @@ class MvList extends HTMLElement {
       const m = this._byTitle = new Map(); m.all = this._all;
       for (const x of this._all || []) for (const k of [x.tmdb, `=${norm(x.title)}`]) if (k) m.has(k) ? m.get(k).push(x) : m.set(k, [x]);
     }
-    const like = (k) => (this._byTitle.get(k) || []).find((x) => x.uid !== i.uid && this.inView(x, p) && this.same(x, i));
+    const like = (k) => {
+      const xs = (this._byTitle.get(k) || []).filter((x) => x.uid !== i.uid && this.inView(x, p) && this.same(x, i));
+      return xs.find((x) => x.view === p) || xs[0]; // their own before Together's
+    };
     return like(i.tmdb) || like(`=${norm(i.title)}`);
   }
   canSeeToo(i) {

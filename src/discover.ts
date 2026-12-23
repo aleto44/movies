@@ -331,6 +331,11 @@ export class Discover {
         { state: string; entry_id: number | null; watch_id: number | null; batch_id: number | null; seasons: number | null; added_seasons: string | null } | undefined;
       const open = this.openBatchRow(me.id, kind);
       const inBatch = open && (JSON.parse(open.ids) as number[]).includes(movieId) ? open.id : null;
+      // The entry it made may be Together's or someone else's by now: then nothing there is Discover's to change or take back.
+      const owner = (id: number) => (db.prepare('SELECT owner_id FROM entry WHERE id = ?').get(id) as { owner_id: number | null }).owner_id;
+      if (cur?.entry_id && owner(cur.entry_id) !== me.id) cur.entry_id = cur.watch_id = cur.added_seasons = null;
+      // The same for a watch it ticked, except that one of Together's is ours to untick.
+      if (cur?.watch_id && ![me.id, null].includes(owner((db.prepare('SELECT entry_id FROM watch WHERE id = ?').get(cur.watch_id) as { entry_id: number }).entry_id))) cur.watch_id = null;
       const wasSeen = cur?.state === 'seen';
       let entryId = wasSeen ? cur!.entry_id : null, watchId = wasSeen ? cur!.watch_id : null;
       let added: number[] = wasSeen && cur!.added_seasons ? JSON.parse(cur!.added_seasons) : [];

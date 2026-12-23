@@ -1,6 +1,7 @@
 // Every change to the lists. Each runs in one transaction and returns an undo token.
 // The rules are the Movies dashboard's (Home Assistant, 2026-11-29 to 12-15), now kept by the server:
-//  - per person and title, one entry covers them: their own, or a Together one (absorb());
+//  - per person and title, one entry covers them: their own, or a Together one (absorb()). Only something they've seen on
+//    their own while Together still wants to see it has both;
 //  - ratings belong to people (person_id), so moving between lists needs no rewriting of "Rating:" lines;
 //  - holiday lists have only Together, one shared rating, and every year's watches.
 import type { DB, ListId, Person } from './db.ts';
@@ -29,17 +30,30 @@ export interface Ctx { db: DB; me: Person; notices: Notice[] }
 
 // ---------------------------------------------------------------- undo
 
-interface Snap { ids: number[]; created: number[]; rows: Record<string, unknown[]> }
+interface Snap { ids: number[]; created: number[]; rows: Record<string, unknown[]>; after?: string }
 const undos = new Map<string, Snap>();
 let undoSeq = 0;
 
 function snap(db: DB, ids: number[]): Snap {
-  const q = (t: string, col = 'entry_id') => ids.length ? db.prepare(`SELECT * FROM ${t} WHERE ${col} IN (${ids.join(',')})`).all() : [];
-  return { ids, created: [], rows: { entry: q('entry', 'id'), watch: q('watch'), rating: q('rating'), season_done: q('season_done'), comment: q('comment') } };
+  const q = (t: string, col = 'entry_id') => ids.length ? db.prepare(`SELECT * FROM ${t} WHERE ${col} IN (${ids.join(',')}) ORDER BY rowid`).all() : [];
+  // The Discover marks on those titles too: they point at the entries and watches.
+  const marks = ids.length ? db.prepare(`SELECT * FROM discover_mark WHERE (kind, tmdb_id) IN
+    (SELECT t.kind, t.tmdb_id FROM entry e JOIN title t ON t.id = e.title_id WHERE e.id IN (${ids.join(',')})) ORDER BY person_id, kind, tmdb_id`).all() : [];
+  return { ids, created: [], rows: { entry: q('entry', 'id'), watch: q('watch'), rating: q('rating'), season_done: q('season_done'), comment: q('comment'), discover_mark: marks } };
 }
-function keep(s: Snap, titleRows: unknown[] = []): string {
+// Everything an undo would overwrite or delete, as it is now: its entries, any other entry of the same title (one added
+// since would end up there twice), and the title's name and seasons if it changed those.
+function nowAt(db: DB, s: Snap): string {
+  const { rows } = snap(db, [...s.ids, ...s.created]);
+  const titles = [...new Set([...s.rows.entry, ...rows.entry].map((e) => (e as { title_id: number }).title_id))];
+  return JSON.stringify([rows, db.prepare(`SELECT id FROM entry WHERE title_id IN (${titles.join(',')}) ORDER BY id`).all(),
+    (s.rows.title as { id: number }[]).map((t) => db.prepare('SELECT name, seasons FROM title WHERE id = ?').get(t.id))]);
+}
+// Call it once the change is complete (still in its transaction).
+function keep(db: DB, s: Snap, titleRows: unknown[] = []): string {
   const k = `u${++undoSeq}${Math.random().toString(36).slice(2, 8)}`;
-  undos.set(k, { ...s, rows: { ...s.rows, title: titleRows } });
+  const u: Snap = { ...s, rows: { ...s.rows, title: titleRows } };
+  undos.set(k, { ...u, after: nowAt(db, u) });
   if (undos.size > 200) undos.delete(undos.keys().next().value!);
   return k;
 }
@@ -48,15 +62,23 @@ export function undo(db: DB, token: string): number[] {
   if (!s) throw new Bad('Too late to undo that');
   undos.delete(token);
   tx(db, () => {
+    if (nowAt(db, s) !== s.after) throw new Bad('it has changed since, maybe on another phone');
     for (const id of [...s.ids, ...s.created]) db.prepare('DELETE FROM entry WHERE id = ?').run(id);
-    for (const t of (s.rows.title || []) as Record<string, unknown>[]) {
+    for (const t of s.rows.title as Record<string, unknown>[]) {
       db.prepare('UPDATE title SET name = ?, seasons = ? WHERE id = ?').run(t.name as string, t.seasons as number | null, t.id as number);
     }
+    const newId = new Map<number, number>(); // watches whose number has gone to another one since
     for (const table of ['entry', 'watch', 'rating', 'season_done', 'comment']) {
-      for (const r of s.rows[table] as Record<string, any>[]) {
-        const cols = Object.keys(r);
-        db.prepare(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...cols.map((c) => r[c]));
+      for (const old of s.rows[table] as Record<string, any>[]) {
+        const taken = (table === 'watch' || table === 'comment') && db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(old.id);
+        const r = taken ? { ...old, id: null } : old, cols = Object.keys(r);
+        const id = Number(db.prepare(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...cols.map((c) => r[c])).lastInsertRowid);
+        if (taken && table === 'watch') newId.set(old.id, id);
       }
+    }
+    for (const m of s.rows.discover_mark as Record<string, any>[]) {
+      db.prepare('UPDATE discover_mark SET entry_id = ?, watch_id = ?, added_seasons = ? WHERE person_id = ? AND kind = ? AND tmdb_id = ?')
+        .run(m.entry_id, newId.get(m.watch_id) ?? m.watch_id, m.added_seasons, m.person_id, m.kind, m.tmdb_id);
     }
   });
   return [...s.ids, ...s.created];
@@ -117,45 +139,73 @@ function touch(db: DB, id: number): void {
   db.prepare("UPDATE entry SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(id);
 }
 // Ratings for an entry: per person on Together movies/shows, the owner's on an own list, one shared on holiday lists.
-// ratings holds only the people whose stars change. If the title has left Together since the page looked, the owner's count.
-function applyRatings(db: DB, e: Raw, p: { rating?: unknown; ratings?: Record<string, unknown> }): void {
+// ratings holds only the people whose stars change. If the title has left Together since the page looked, the owner's
+// count; if it has gone to Together, a single rating is from whoever sent it.
+function applyRatings(db: DB, me: Person, e: Raw, p: { rating?: unknown; ratings?: Record<string, unknown> }): void {
   if (p.ratings && !HOLIDAY.has(e.list)) {
     for (const [name, n] of Object.entries(p.ratings)) {
       const who = mustPerson(db, name).id;
       if (!e.owner_id || e.owner_id === who) setRating(db, e.id, who, n);
     }
   } else if (p.rating !== undefined) {
-    setRating(db, e.id, HOLIDAY.has(e.list) ? null : e.owner_id, p.rating);
+    setRating(db, e.id, HOLIDAY.has(e.list) ? null : e.owner_id ?? me.id, p.rating);
   }
 }
 
-// Per person and title, one entry covers them: their own copies of a Together title merge into it.
-// A watched copy's rating carries over if Together has none from them yet; its date doesn't (it would read as both
-// of us watching that day). Then the own copies are deleted.
-function absorb(db: DB, togetherId: number): number[] {
+// Other entries of the same title in this list: Together ones first, then people's own.
+function twins(db: DB, e: Raw): { id: number; title_id: number; owner_id: number | null }[] {
+  if (HOLIDAY.has(e.list)) return [];
+  return db.prepare(`SELECT id, title_id, owner_id FROM entry WHERE list = ? AND id != ? AND title_id IN (${sameTitles(db, e.title_id).join(',')})
+    AND (owner_id IS NULL OR owner_id IN (SELECT id FROM person WHERE hidden = 0)) ORDER BY owner_id IS NOT NULL, id`).all(e.list, e.id) as { id: number; title_id: number; owner_id: number | null }[];
+}
+const ownCopy = (db: DB, e: Raw, personId: number) => twins(db, e).find((x) => x.owner_id === personId)?.id;
+
+// What one entry of a title has and the other doesn't goes along: stars (one person's, or everyone's), seasons, comments,
+// the note, the start date and the progress. Not when it was watched: that's for the caller.
+function carry(db: DB, from: number, to: number, personId: number | null): void {
+  db.prepare(`INSERT INTO rating (entry_id, person_id, stars) SELECT ?, person_id, stars FROM rating r WHERE entry_id = ? AND person_id = IFNULL(?, person_id)
+    AND NOT EXISTS (SELECT 1 FROM rating x WHERE x.entry_id = ? AND x.person_id = r.person_id)`).run(to, from, personId, to);
+  db.prepare(`INSERT INTO season_done (entry_id, season, finished_on) SELECT ?, season, finished_on FROM season_done WHERE entry_id = ?
+    ON CONFLICT (entry_id, season) DO UPDATE SET finished_on = IFNULL(finished_on, excluded.finished_on)`).run(to, from);
+  db.prepare(`INSERT INTO comment (entry_id, person_id, author, at, body) SELECT ?, person_id, author, at, body FROM comment c WHERE entry_id = ?
+    AND NOT EXISTS (SELECT 1 FROM comment x WHERE x.entry_id = ? AND x.author = c.author AND x.at = c.at AND x.body = c.body) ORDER BY id`).run(to, from, to);
+  db.prepare(`UPDATE entry SET note = IFNULL(entry.note, f.note), started_on = IFNULL(entry.started_on, f.started_on), progress = IFNULL(entry.progress, f.progress)
+    FROM (SELECT note, started_on, progress FROM entry WHERE id = ?) AS f WHERE entry.id = ?`).run(from, to);
+  touch(db, to);
+}
+function copyWatches(db: DB, from: number, to: number): void {
+  db.prepare('INSERT INTO watch (entry_id, watched_on) SELECT ?, watched_on FROM watch WHERE entry_id = ? ORDER BY id').run(to, from);
+}
+// Someone's own entry became Together's: taking back their Discover mark mustn't undo anything there anymore.
+function settleMark(db: DB, personId: number, titleId: number): void {
+  db.prepare(`UPDATE discover_mark SET entry_id = NULL, watch_id = NULL, added_seasons = NULL
+    WHERE person_id = ? AND (kind, tmdb_id) = (SELECT kind, tmdb_id FROM title WHERE id = ?)`).run(personId, titleId);
+}
+
+// Per person and title, one entry covers them: the other entries of a Together title merge into it (carry()), then go.
+// The date of an own copy doesn't come along: it would read as all of us watching that day. So one that's watched while
+// the Together title is still to watch stays: they've seen it on their own, and we want to see it together.
+function absorb(db: DB, togetherId: number): void {
   const e = raw(db, togetherId);
-  if (e.owner_id || HOLIDAY.has(e.list)) return [];
-  const titles = sameTitles(db, e.title_id);
-  const gone: number[] = [];
-  for (const p of people(db)) {
-    const own = db.prepare(`SELECT id FROM entry WHERE list = ? AND owner_id = ? AND id != ? AND title_id IN (${titles.join(',')})`)
-      .all(e.list, p.id, e.id) as { id: number }[];
-    for (const x of own) {
-      const r = ratingOf(db, x.id, p.id);
-      if (isDone(db, x.id) && r && !ratingOf(db, e.id, p.id)) setRating(db, e.id, p.id, r);
-      gone.push(x.id);
-    }
+  if (e.owner_id) return;
+  mergeTogether(db, e);
+  for (const x of twins(db, e)) {
+    if (isDone(db, x.id) && !isDone(db, e.id)) continue;
+    settleMark(db, x.owner_id!, x.title_id);
+    carry(db, x.id, e.id, x.owner_id);
+    db.prepare('DELETE FROM entry WHERE id = ?').run(x.id);
   }
-  for (const id of gone) db.prepare('DELETE FROM entry WHERE id = ?').run(id);
-  return gone;
 }
-function affected(db: DB, togetherId: number): number[] {
-  const e = raw(db, togetherId);
-  if (e.owner_id || HOLIDAY.has(e.list)) return [e.id];
-  const titles = sameTitles(db, e.title_id);
-  return [e.id, ...(db.prepare(`SELECT id FROM entry WHERE list = ? AND owner_id IS NOT NULL AND id != ? AND title_id IN (${titles.join(',')})`)
-    .all(e.list, e.id) as { id: number }[]).map((r) => r.id)];
+// Together twice (e.g. an own title moved there beside the one that was there): one stays, watched if either was.
+function mergeTogether(db: DB, e: Raw): void {
+  for (const x of twins(db, e).filter((t) => !t.owner_id)) {
+    if (!isDone(db, e.id)) copyWatches(db, x.id, e.id);
+    carry(db, x.id, e.id, null);
+    db.prepare('DELETE FROM entry WHERE id = ?').run(x.id);
+  }
 }
+// The entries a change to this one can merge or fill in (for undo).
+const affected = (db: DB, id: number) => [id, ...twins(db, raw(db, id)).map((x) => x.id)];
 
 // ---------------------------------------------------------------- create
 
@@ -197,18 +247,18 @@ export function create(c: Ctx, n: NewEntry): { id: number; undo: string; link?: 
     const id = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(n.list, t.id, owner?.id ?? null, rec, today(), me.id, maxPos + 1).lastInsertRowid);
     const e = raw(db, id);
-    let s: Snap = { ids: [], created: [id], rows: {} };
+    let s: Snap = { ...snap(db, []), created: [id] };
     if (n.watched?.length || n.wq) {
       setWatches(db, id, n.watched, n.wq);
       if (n.list === 'shows') db.prepare('UPDATE entry SET started_on = ? WHERE id = ?').run(n.watched?.find((d) => ISO.test(d)) || null, id);
-      applyRatings(db, e, n);
+      applyRatings(db, me, e, n);
       if (!owner && !HOLIDAY.has(n.list)) {
         const more = affected(db, id).filter((x) => x !== id);
         s = { ...snap(db, more), created: [id] };
         absorb(db, id);
       }
     }
-    out = { id, undo: keep(s), link: t.needsLink ? t.id : undefined };
+    out = { id, undo: keep(db, s), link: t.needsLink ? t.id : undefined };
     if (owner && rec !== owner.id) c.notices.push({ to: owner.id, title: `🎬 ${me.name} recommended “${titleName(db, t.id)}”`, body: `It’s on your ${listWord(n.list)} list now.`, url: `/?list=${n.list}&view=${owner.name}&e=${id}` });
   });
   return out;
@@ -224,14 +274,18 @@ export interface Patch {
   // watched and log above replace the whole list. These change only the dates and seasons named, so what the other
   // person added since this page last looked stays.
   watchedAdd?: string[]; watchedDrop?: string[]; logSet?: Record<string, string>; logDrop?: number[];
+  seasonSeen?: string;   // holiday lists: watched this season (its year), day not known; nothing to add if it has a date already
 }
+
+// A holiday season's year. Christmas movies watched in January still count for the Christmas just gone.
+const seasonOf = (list: ListId, d: string) => String(+d.slice(0, 4) - (list === 'christmas' && d.slice(5, 7) === '01' ? 1 : 0));
 
 export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
   const { db } = c;
   let token = '';
   tx(db, () => {
     const e = raw(db, id);
-    const watching = [p.watched, p.wq, p.watchedAdd, p.watchedDrop].some((x) => x !== undefined);
+    const watching = [p.watched, p.wq, p.watchedAdd, p.watchedDrop, p.seasonSeen].some((x) => x !== undefined);
     const togetherWatch = watching && !e.owner_id && !HOLIDAY.has(e.list);
     const s = snap(db, togetherWatch ? affected(db, id) : [id]);
     const tRow = db.prepare('SELECT id, name, seasons FROM title WHERE id = ?').all(e.title_id);
@@ -251,7 +305,8 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
     if (watching) {
       const cur = getEntry(db, id)!;
       const kept = (p.watched ?? cur.watched).filter((d) => !p.watchedDrop?.includes(d));
-      setWatches(db, id, [...kept, ...(p.watchedAdd ?? [])], p.wq ?? cur.wq);
+      const seen = p.seasonSeen && !kept.some((d) => seasonOf(e.list, d) === p.seasonSeen) ? [p.seasonSeen] : [];
+      setWatches(db, id, [...kept, ...(p.watchedAdd ?? []), ...seen], p.wq ?? cur.wq);
     }
     if (p.log !== undefined) {
       db.prepare('DELETE FROM season_done WHERE entry_id = ?').run(id);
@@ -267,24 +322,31 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
       if (k >= 1 && k <= 99) db.prepare(`INSERT INTO season_done (entry_id, season, finished_on) VALUES (?, ?, ?)
         ON CONFLICT (entry_id, season) DO UPDATE SET finished_on = IFNULL(excluded.finished_on, finished_on)`).run(id, k, ISO.test(d) ? d : null);
     }
-    applyRatings(db, e, p);
+    applyRatings(db, c.me, e, p);
     if (togetherWatch && isDone(db, id)) absorb(db, id);
     touch(db, id);
-    token = keep(s, p.title !== undefined || p.seasons !== undefined ? tRow : []);
+    token = keep(db, s, p.title !== undefined || p.seasons !== undefined ? tRow : []);
   });
   return { undo: token };
 }
 
-// A Together title is about to become someone's own: person p keeps the same record on their own list (when watched, how
-// far, their stars, the comments), unless they already have one of their own there. Returns the copy's id.
-function keepOwn(db: DB, e: Raw, p: Person): number | undefined {
-  if (db.prepare(`SELECT 1 FROM entry WHERE list = ? AND owner_id = ? AND title_id IN (${sameTitles(db, e.title_id).join(',')})`).get(e.list, p.id)) return undefined;
+// A Together title is about to become someone's own: person p keeps the same on their own list (still to watch, or when
+// watched, how far, their stars; the comments and note). If they already have one of their own there, it gets what it lacks. Returns its id.
+function keepOwn(db: DB, s: Snap, e: Raw, p: Person): number {
+  const had = ownCopy(db, e, p.id);
+  if (had) {
+    if (!isDone(db, had) && isDone(db, e.id)) {
+      copyWatches(db, e.id, had);
+      db.prepare('UPDATE entry SET dropped = 0, dropped_on = NULL WHERE id = ?').run(had);
+    }
+    carry(db, e.id, had, p.id);
+    return had;
+  }
   const id = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, started_on, progress, dropped, dropped_on, note, pos)
     SELECT list, title_id, ?, ?, added_on, added_by, started_on, progress, dropped, dropped_on, note, pos FROM entry WHERE id = ?`).run(p.id, p.id, e.id).lastInsertRowid);
-  for (const [table, cols] of [['watch', 'watched_on'], ['season_done', 'season, finished_on'], ['comment', 'person_id, author, at, body']]) {
-    db.prepare(`INSERT INTO ${table} (entry_id, ${cols}) SELECT ?, ${cols} FROM ${table} WHERE entry_id = ? ORDER BY rowid`).run(id, e.id);
-  }
-  setRating(db, id, p.id, ratingOf(db, e.id, p.id));
+  s.created.push(id);
+  copyWatches(db, e.id, id);
+  carry(db, e.id, id, p.id);
   // What they marked in Discover goes with their copy: taking it back there must not touch the other person's.
   db.prepare('UPDATE discover_mark SET entry_id = ? WHERE person_id = ? AND entry_id = ?').run(id, p.id, e.id);
   db.prepare(`UPDATE discover_mark SET watch_id = (SELECT MIN(id) FROM watch WHERE entry_id = ?)
@@ -292,9 +354,22 @@ function keepOwn(db: DB, e: Raw, p: Person): number | undefined {
   return id;
 }
 
+// The entry itself becomes person p's own, or, if they have one of their own already, goes into that.
+function becomeOwn(db: DB, s: Snap, e: Raw, p: Person, from: number): void {
+  if (ownCopy(db, e, p.id)) {
+    keepOwn(db, s, e, p);
+    db.prepare('DELETE FROM entry WHERE id = ?').run(e.id);
+    return;
+  }
+  db.prepare('UPDATE entry SET owner_id = ?, recommended_by = ? WHERE id = ?').run(p.id, from, e.id);
+  db.prepare('DELETE FROM rating WHERE entry_id = ? AND IFNULL(person_id, 0) != ?').run(e.id, p.id);
+  touch(db, e.id);
+}
+
 // Moving between Together and the two people's lists. To a person: from me (my own pick, or my recommendation).
 // Ratings already belong to people: moving to Together keeps the owner's; to a person keeps only theirs.
-// Each person's list is their own record, so a title with history never leaves anyone else's list this way.
+// Each person's list is their own: "My list" never takes anything off someone else's, watched or not. Only recommending
+// an untouched title moves it over whole.
 export function move(c: Ctx, id: number, to: string, both = false): { undo: string } {
   const { db, me } = c;
   let token = '';
@@ -303,15 +378,13 @@ export function move(c: Ctx, id: number, to: string, both = false): { undo: stri
     if (HOLIDAY.has(e.list)) throw new Bad('Holiday lists are only Together');
     const prevOwner = e.owner_id;
     if (to === 'us' || !to) {
-      // Snapshot this entry and every own copy absorb() is about to merge in, so undo brings them all back.
-      const titles = sameTitles(db, e.title_id);
-      const extra = (db.prepare(`SELECT id FROM entry WHERE list = ? AND owner_id IS NOT NULL AND id != ? AND title_id IN (${titles.join(',')})`).all(e.list, id) as { id: number }[]).map((r) => r.id);
-      const s = snap(db, [id, ...extra]);
+      const s = snap(db, affected(db, id)); // with every copy absorb() is about to merge in
+      if (prevOwner) settleMark(db, prevOwner, e.title_id);
       db.prepare('UPDATE entry SET owner_id = NULL, recommended_by = NULL WHERE id = ?').run(id);
       db.prepare('DELETE FROM rating WHERE entry_id = ? AND person_id IS NULL').run(id);
       absorb(db, id);
       touch(db, id);
-      token = keep(s);
+      token = keep(db, s);
       if (both && prevOwner) {
         const p = people(db).find((x) => x.id === prevOwner)!;
         c.notices.push({ to: p.id, title: `🍿 “${titleName(db, e.title_id)}” is on Together now`, body: `${me.name} wants to watch it too, so it moved from your list to Together.`, url: `/?list=${e.list}&view=us&e=${id}` });
@@ -323,26 +396,35 @@ export function move(c: Ctx, id: number, to: string, both = false): { undo: stri
       const history = !!db.prepare('SELECT 1 FROM watch WHERE entry_id = ? UNION ALL SELECT 1 FROM season_done WHERE entry_id = ?').get(id, id)
         || !!e.started_on || !!at.progress;
       const mustKeep = (p: number) => history || !!at.dropped || !!ratingOf(db, id, p);
-      // Recommending something I've watched (or started, dropped, rated): it stays on my list, with my watch and rating,
-      // and a fresh copy goes on their watchlist. The same when I put something from their list on mine. Only a title
-      // nobody has touched yet moves over whole.
-      if (e.owner_id && e.owner_id !== target.id ? mustKeep(e.owner_id) : rec !== target.id && history) {
-        const theirs = db.prepare(`SELECT 1 FROM entry WHERE list = ? AND (owner_id = ? OR owner_id IS NULL) AND title_id IN (${sameTitles(db, e.title_id).join(',')})`).get(e.list, target.id);
-        if (theirs) throw new Bad(`“${titleName(db, e.title_id)}” is already on ${target.name}’s list`);
+      const mine = rec === target.id;
+      // "My list" on a Together title: everyone gets it on their own list (or keeps the one they have there).
+      if (!e.owner_id && mine) {
+        const s = snap(db, affected(db, id));
+        mergeTogether(db, e);
+        for (const p of others(db, target)) keepOwn(db, s, e, p);
+        becomeOwn(db, s, e, target, rec);
+        token = keep(db, s);
+        return;
+      }
+      // Never twice on one list: not if they have it already, on their own or through (another) Together.
+      if (e.owner_id === target.id || (!e.owner_id && history) || twins(db, e).some((x) => !x.owner_id || x.owner_id === target.id)) {
+        throw new Bad(`“${titleName(db, e.title_id)}” is already on ${mine ? 'your' : `${target.name}’s`} list`);
+      }
+      // Something from their list on mine, or recommending something I've watched (or started, dropped, rated): it stays
+      // where it is, and a fresh copy goes on the other watchlist.
+      if (e.owner_id && (mine || mustKeep(e.owner_id))) {
         const maxPos = (db.prepare('SELECT IFNULL(MAX(pos), 0) AS m FROM entry WHERE list = ?').get(e.list) as { m: number }).m;
         const nid = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`)
           .run(e.list, e.title_id, target.id, rec, today(), me.id, maxPos + 1).lastInsertRowid);
-        token = keep({ ids: [], created: [nid], rows: { entry: [], watch: [], rating: [], season_done: [], comment: [] } });
-        if (rec !== target.id) c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${nid}` });
+        token = keep(db, { ...snap(db, []), created: [nid] });
+        if (!mine) c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${nid}` });
         return;
       }
-      const s = snap(db, [id]);
-      if (!e.owner_id) s.created = others(db, target).filter((p) => mustKeep(p.id)).flatMap((p) => keepOwn(db, e, p) ?? []);
-      db.prepare('UPDATE entry SET owner_id = ?, recommended_by = ? WHERE id = ?').run(target.id, rec, id);
-      db.prepare('DELETE FROM rating WHERE entry_id = ? AND IFNULL(person_id, 0) != ?').run(id, target.id);
-      touch(db, id);
-      token = keep(s);
-      if (rec !== target.id) c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${id}` });
+      const s = snap(db, affected(db, id));
+      if (!e.owner_id) for (const p of others(db, target)) if (mustKeep(p.id)) keepOwn(db, s, e, p);
+      becomeOwn(db, s, e, target, rec);
+      token = keep(db, s);
+      c.notices.push({ to: target.id, title: `🎬 ${me.name} recommended “${titleName(db, e.title_id)}”`, body: `It’s on your ${listWord(e.list)} list now.`, url: `/?list=${e.list}&view=${target.name}&e=${id}` });
     }
   });
   return { undo: token };
@@ -350,7 +432,7 @@ export function move(c: Ctx, id: number, to: string, both = false): { undo: stri
 
 interface WatchIn { watched?: string[]; wq?: boolean; rating?: number }
 
-// A watched copy in person p's own list (for "seen it too", or "just me" on a Together title).
+// A watched copy in person p's own list (for "seen it too").
 function watchedCopy(db: DB, me: Person, src: Raw, p: Person, w: WatchIn): number {
   const maxPos = (db.prepare('SELECT IFNULL(MAX(pos), 0) AS m FROM entry WHERE list = ?').get(src.list) as { m: number }).m;
   const id = Number(db.prepare(`INSERT INTO entry (list, title_id, owner_id, recommended_by, added_on, added_by, pos, started_on)
@@ -361,8 +443,8 @@ function watchedCopy(db: DB, me: Person, src: Raw, p: Person, w: WatchIn): numbe
   return id;
 }
 
-// ✓ on a Together title from a person's list, "Just me": a watched copy goes into that person's own list (with
-// their rating). With two people the Together title becomes the other person's own (with their rating); with more, it stays
+// ✓ on a Together title from a person's list, "Just me": it goes into that person's own list as watched, with their
+// rating and what we'd already logged. With two people the Together title becomes the other person's own (with their rating); with more, it stays
 // Together for the rest (minus this person's rating, which moved to their copy).
 export function justMe(c: Ctx, id: number, who: string, w: WatchIn): { undo: string } {
   const { db, me } = c;
@@ -371,15 +453,19 @@ export function justMe(c: Ctx, id: number, who: string, w: WatchIn): { undo: str
     const e = raw(db, id);
     if (e.owner_id || HOLIDAY.has(e.list)) throw new Bad('Only for a Together title');
     const p = mustPerson(db, who), rest = others(db, p);
-    const s = snap(db, [id]);
-    const rating = w.rating ?? ratingOf(db, id, p.id);
-    const copy = watchedCopy(db, me, e, p, { ...w, rating });
-    if (rest.length === 1) {
-      db.prepare('UPDATE entry SET owner_id = ?, recommended_by = ? WHERE id = ?').run(rest[0].id, rest[0].id, id);
-      db.prepare('DELETE FROM rating WHERE entry_id = ? AND IFNULL(person_id, 0) != ?').run(id, rest[0].id);
-    } else db.prepare('DELETE FROM rating WHERE entry_id = ? AND person_id = ?').run(id, p.id);
-    s.created.push(copy);
-    token = keep(s);
+    const s = snap(db, affected(db, id));
+    mergeTogether(db, e);
+    const had = ownCopy(db, e, p.id), before = had ? getEntry(db, had)!.watched : [];
+    const copy = keepOwn(db, s, e, p);
+    // This watch, and any of their own from before. Without a date, one that's there stays.
+    setWatches(db, copy, w.watched?.length ? [...before, ...w.watched] : getEntry(db, copy)!.watched, true);
+    db.prepare('UPDATE entry SET dropped = 0, dropped_on = NULL WHERE id = ?').run(copy);
+    if (e.list === 'shows') db.prepare('UPDATE entry SET started_on = IFNULL(started_on, ?) WHERE id = ?').run(w.watched?.find((d) => ISO.test(d)) || null, copy);
+    if (w.rating !== undefined) setRating(db, copy, p.id, w.rating);
+    if (rest.length > 1) db.prepare('DELETE FROM rating WHERE entry_id = ? AND person_id = ?').run(id, p.id);
+    else becomeOwn(db, s, e, rest[0], rest[0].id);
+    touch(db, id);
+    token = keep(db, s);
   });
   return { undo: token };
 }
@@ -392,9 +478,15 @@ export function seenToo(c: Ctx, id: number, w: WatchIn): { id: number; undo: str
   tx(db, () => {
     const e = raw(db, id);
     const titles = sameTitles(db, e.title_id);
-    const twin = db.prepare(`SELECT id, owner_id FROM entry WHERE list = ? AND id != ? AND (owner_id = ? OR owner_id IS NULL) AND title_id IN (${titles.join(',')})`)
-      .get(e.list, id, me.id) as { id: number; owner_id: number | null } | undefined;
-    if (twin && isDone(db, twin.id)) { out = { id: twin.id, undo: '', already: true }; return; }
+    // The one I have already: my own before Together's. It can be this very one, if it went to Together since the page looked.
+    const twin = db.prepare(`SELECT id, owner_id FROM entry WHERE list = ? AND (owner_id = ? OR owner_id IS NULL) AND title_id IN (${titles.join(',')}) ORDER BY owner_id IS NULL`)
+      .get(e.list, me.id) as { id: number; owner_id: number | null } | undefined;
+    if (twin && isDone(db, twin.id)) {
+      const s = snap(db, [twin.id]);
+      if (w.rating) { setRating(db, twin.id, me.id, w.rating); touch(db, twin.id); }
+      out = { id: twin.id, undo: w.rating ? keep(db, s) : '', already: true };
+      return;
+    }
     if (twin) {
       const s = snap(db, [twin.id]);
       setWatches(db, twin.id, w.watched, w.wq ?? !w.watched?.length);
@@ -404,10 +496,10 @@ export function seenToo(c: Ctx, id: number, w: WatchIn): { id: number; undo: str
         if (!t.started_on) db.prepare('UPDATE entry SET started_on = ? WHERE id = ?').run(w.watched?.find((d) => ISO.test(d)) || null, twin.id);
       }
       if (w.rating) setRating(db, twin.id, me.id, w.rating);
-      out = { id: twin.id, undo: keep(s) };
+      out = { id: twin.id, undo: keep(db, s) };
     } else {
       const copy = watchedCopy(db, me, e, me, w);
-      out = { id: copy, undo: keep({ ids: [], created: [copy], rows: {} }) };
+      out = { id: copy, undo: keep(db, { ...snap(db, []), created: [copy] }) };
     }
   });
   return out;
@@ -420,7 +512,7 @@ export function remove(c: Ctx, id: number): { undo: string } {
     raw(db, id);
     const s = snap(db, [id]);
     db.prepare('DELETE FROM entry WHERE id = ?').run(id);
-    token = keep(s);
+    token = keep(db, s);
   });
   return { undo: token };
 }
@@ -450,7 +542,7 @@ export function deleteComment(c: Ctx, commentId: number): { undo: string } {
     if (r.person_id !== me.id) throw new Bad('You can only delete your own comments');
     const s = snap(db, [r.entry_id]);
     db.prepare('DELETE FROM comment WHERE id = ?').run(commentId);
-    token = keep(s);
+    token = keep(db, s);
   });
   return { undo: token };
 }
