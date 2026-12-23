@@ -575,11 +575,12 @@ class MvList extends HTMLElement {
   }
   // Nothing gets a date by itself: marking something watched asks. "Date not recorded" leaves it without one.
   // Given the item, the sheet also takes the rating then and there. Stars only count once a date
-  // button is tapped; the callback gets them as a save patch ({} when untouched).
+  // button is tapped; the callback gets them as a save patch ({} when untouched). Only the people whose stars were
+  // tapped go in it: the others' may have changed since the sheet opened.
   // split: a Together movie ticked in person p's list asks "Together" or "Just p".
   askWhen(title, cb, it, split) {
     this._whenCb = cb;
-    this._wr = it ? { per: this.perPerson(it), to: it.to, rating: it.rating || 0, ratings: Object.fromEntries(this.personRatings(it)), changed: false } : null;
+    this._wr = it ? { per: this.perPerson(it), to: it.to, rating: it.rating || 0, ratings: Object.fromEntries(this.personRatings(it)), touched: new Set() } : null;
     if (it && split) Object.assign(this._wr, { split, mode: 'us', it });
     this.renderWr();
     const t = this.today();
@@ -598,7 +599,7 @@ class MvList extends HTMLElement {
   }
   wmode(mode) {
     const w = this._wr; if (!w?.split || w.mode === mode) return;
-    w.mode = mode; w.changed = false;
+    w.mode = mode; w.touched.clear();
     if (mode === 'me') Object.assign(w, { per: false, to: w.split, rating: this.ratingOf(w.it, w.split) });
     else Object.assign(w, { per: true, to: '', ratings: Object.fromEntries(this.personRatings(w.it)) });
     this.renderWr();
@@ -607,7 +608,7 @@ class MvList extends HTMLElement {
     const w = this._wr; if (!w) return;
     if (w.per) w.ratings[who] = this.nextRating(w.ratings[who] || 0, +k);
     else w.rating = this.nextRating(w.rating, +k);
-    w.changed = true;
+    w.touched.add(who);
     this.renderWr();
   }
   async whenPick(k) {
@@ -618,7 +619,7 @@ class MvList extends HTMLElement {
     else if (k === 'pick') { d = this.$('wd').value; if (!ISO.test(d)) return this.toast('Pick a date first'); }
     const cb = this._whenCb, w = this._wr; this._whenCb = null; this._wr = null;
     this.$('when').hidden = true;
-    const rp = !w?.changed ? {} : w.per ? { ratings: w.ratings, rating: 0 } : { rating: w.rating };
+    const rp = !w?.touched.size ? {} : w.per ? { ratings: Object.fromEntries([...w.touched].map((p) => [p, w.ratings[p]])) } : { rating: w.rating };
     if (cb) await cb(d, rp, w?.mode);
   }
   openItem(uid) {
@@ -710,11 +711,9 @@ class MvList extends HTMLElement {
           try { await this.call('POST', `/api/entries/${it.id}/just-me`, { who: split, watched: d ? [d] : [], wq: !d, rating: rp.rating }); } catch (e) { return; }
           return this.toast(`${verb[0].toUpperCase() + verb.slice(1)} “${it.title}”${d ? ` · ${fmtD(d)}` : ''}. ${rest.length === 1 ? `It’s still on ${rest[0]}’s watchlist` : 'It stays on Together for the others'}`, true);
         }
-        if (this._kind === 'holiday') await this.save(it, { watched: [...it.watched, d || String(this.season)], ...rp });
-        else {
-          const patch = { watched: d ? [d] : [], wq: !d, dropped: '', started: this._kind === 'shows' ? it.started || d || '' : it.started, ...rp };
-          await this.save(it, patch); // on Together, the server merges our own copies of it in
-        }
+        if (this._kind === 'holiday') await this.save(it, { watchedAdd: [d || String(this.season)], ...rp });
+        // On Together, the server merges our own copies of it in.
+        else await this.save(it, { ...this.finished(d), dropped: '', ...(this._kind === 'shows' ? this.startedBy(uid, d) : {}), ...rp });
         this.toast(`${verb[0].toUpperCase() + verb.slice(1)} “${it.title}”${d ? ` · ${fmtD(d)}` : ''} 🎉`, !this._undo ? false : true);
       }, it, split);
     }
@@ -724,7 +723,7 @@ class MvList extends HTMLElement {
       return this.toast(`“${it.title}” ${this._kind === 'shows' && (it.started || it.logN.length) ? 'back to watching' : 'is back on the watchlist'}`, true);
     }
     if (a === 'unseason') {
-      await this.save(it, { watched: it.watched.filter((d) => this.seasonOf(d) !== this.season) });
+      await this.save(it, { watchedDrop: it.seasonDates });
       return this.toast(`“${it.title}” unmarked for ${this._t.season} ${this.season}`, true);
     }
     if (a === 'nodate') return this.save(it, { watched: [], wq: true }); // watched, date not recorded
@@ -734,12 +733,11 @@ class MvList extends HTMLElement {
       const n = it.lastS + 1;
       const all = it.seasons && n >= it.seasons;
       return this.askWhen(`When ${this.w.who === 'We' ? 'did we' : `did ${this.w.who}`} finish season ${n} of “${it.title}”?`, async (d, rp) => {
-        await this.save(it, { log: { ...it.log, [n]: d || '' }, started: it.started || d || '', progress: '', dropped: '',
-          watched: all && d ? [d] : it.watched, wq: all ? !d : it.wq, ...rp });
+        await this.save(it, { logSet: { [n]: d || '' }, ...this.startedBy(uid, d), progress: '', dropped: '', ...(all ? this.finished(d) : {}), ...rp });
         this.toast(all ? `Finished “${it.title}”, all ${it.seasons} seasons! 🎉` : `Finished season ${n}${it.seasons ? ` of ${it.seasons}` : ''} of “${it.title}” 📺`, true);
       }, all ? it : null);
     }
-    if (a === 'rmseason') { const log = { ...it.log }; delete log[+x]; return this.save(it, { log }); }
+    if (a === 'rmseason') return this.save(it, { logDrop: [+x] });
     if (a === 'seasons') { return this.save(it, { seasons: Math.max(0, Math.min(99, (it.seasons || it.lastS) + +x)) }); }
     if (a === 'drop') { await this.save(it, { dropped: today, watched: [], wq: false }); return this.toast(`Dropped “${it.title}”`, true); }
     if (a === 'resume') { await this.save(it, { dropped: '', watched: [], wq: false }); return this.toast(`“${it.title}” is back on`, true); }
@@ -765,24 +763,26 @@ class MvList extends HTMLElement {
     if (a === 'unlink') { await this.save(it, { tmdb: '', poster: '', year: '', runtime: 0 }); return this.toast('Poster removed', true); }
     if (a === 'prate') {
       const [n, who] = [+x.split(':')[0], x.split(':').slice(1).join(':')];
-      const ratings = Object.fromEntries(this.personRatings(it)); // starts from the old shared rating, if any
-      ratings[who] = this.nextRating(ratings[who] || 0, n);
-      return this.save(it, { ratings, rating: 0 });
+      return this.save(it, { ratings: { [who]: this.nextRating(this.ratingOf(it, who), n) } }); // only theirs
     }
     if (a === 'rate') return this.save(it, { rating: this.nextRating(it.rating, +x) });
     if (a === 'again') {
       return this.askWhen(`When did you watch “${it.title}” again?`, async (d, rp) => {
-        await this.save(it, { watched: [...it.watched, d || String(this.season)], ...rp });
+        await this.save(it, { watchedAdd: [d || String(this.season)], ...rp });
         this.toast(`Watched “${it.title}” again${d ? ` · ${fmtD(d)}` : ''}`, true);
       }, it);
     }
-    if (a === 'rmdate') { const w = [...it.watched]; w.splice(+x, 1); return this.save(it, { watched: w }); }
+    if (a === 'rmdate') return this.save(it, { watchedDrop: [x] });
     if (a === 'del') {
       if (this._confirm !== uid) { this._confirm = uid; el.classList.add('sure'); el.textContent = 'Tap again to delete'; return; }
       this._confirm = null; this._open.delete(uid);
       return this.call('DELETE', `/api/entries/${it.id}`, null, `Deleted “${it.title}”`); // undo brings it back, comments and all
     }
   }
+  // Watched or finished on d. Without a date it only says so: a date already there stays.
+  finished(d) { return d ? { watched: [d], wq: false } : { wq: true }; }
+  // A show's start date, if it has none by now (the sheet may have been open a while).
+  startedBy(uid, d) { return d && !this.find(uid)?.started ? { started: d } : {}; }
   async field(f, uid, x, v) {
     const it = this.find(uid); if (!it) return;
     if (f === 'note') return this.save(it, { note: v });
@@ -790,9 +790,12 @@ class MvList extends HTMLElement {
     if (f === 'title') return v && v !== it.title ? this.save(it, {}, v) : this._renderLists(true);
     if (f === 'started' && (ISO.test(v) || !v)) return this.save(it, { started: v });
     if (f === 'added' && ISO.test(v)) return this.save(it, { added: v });
-    if (f === 'sdate' && ISO.test(v)) return this.save(it, { log: { ...it.log, [+x]: v } });
+    if (f === 'sdate' && ISO.test(v)) return this.save(it, { logSet: { [x]: v } });
     if (f === 'dropped' && ISO.test(v)) return this.save(it, { dropped: v });
-    if (f === 'date' && ISO.test(v)) { const w = [...it.watched]; if (+x < w.length) w[+x] = v; else w.push(v); return this.save(it, { watched: w }); }
+    if (f === 'date' && ISO.test(v)) {
+      if (this._kind === 'holiday') return this.save(it, { watchedDrop: [x], watchedAdd: [v] }); // one of many: x is the old date
+      return this.save(it, { watched: [...it.watched.slice(0, -1), v] });
+    }
   }
   async undo() {
     const u = this._undo; if (!u) return;
@@ -1206,11 +1209,11 @@ class MvList extends HTMLElement {
     }
     if (k === 'shows' && !i.done && !i.dropped) f.push(`<div class="f"><label>Where ${i.to ? `${esc(i.to)} is` : 'we’re'} up to</label><input data-f="progress|${u}" value="${esc(i.progress)}" placeholder="e.g. Season 2, episode 5"></div>`);
     if (k === 'shows' && (i.watching || i.done)) f.push(`<div class="f"><label>Started</label><input type="date" max="${today}" data-f="started|${u}" value="${esc(i.started)}"></div>`);
-    if (k !== 'holiday' && i.done) f.push(`<div class="f"><label>${k === 'shows' ? 'Finished' : 'Watched'} on${i.last ? '' : ' (date not recorded)'}</label><div class="wpick"><input type="date" max="${today}" data-f="date|${u}|${Math.max(0, i.watched.length - 1)}" value="${ISO.test(i.last) ? i.last : ''}">${i.last ? `<button class="b" data-act="nodate|${u}">Date not recorded</button>` : ''}</div>${k === 'movies'
+    if (k !== 'holiday' && i.done) f.push(`<div class="f"><label>${k === 'shows' ? 'Finished' : 'Watched'} on${i.last ? '' : ' (date not recorded)'}</label><div class="wpick"><input type="date" max="${today}" data-f="date|${u}|" value="${ISO.test(i.last) ? i.last : ''}">${i.last ? `<button class="b" data-act="nodate|${u}">Date not recorded</button>` : ''}</div>${k === 'movies'
       ? `<button class="b unw" data-act="unwatch|${u}">↩ Not watched yet? Move it back to the watchlist</button>` : ''}</div>`);
     if (k === 'holiday') {
-      f.push(`<div class="f"><label>Every time we’ve watched it</label><div class="dates">${i.watched.map((d, n) =>
-        `<span>${ISO.test(d) ? '' : `<b class="sn">${fmtD(d)}, day?</b>`}<input type="date" max="${today}" data-f="date|${u}|${n}" value="${ISO.test(d) ? d : ''}"><button class="x" data-act="rmdate|${u}|${n}" title="Remove">×</button></span>`).join('') || '<span style="color:var(--fg2)">Not yet</span>'}</div></div>`);
+      f.push(`<div class="f"><label>Every time we’ve watched it</label><div class="dates">${i.watched.map((d) =>
+        `<span>${ISO.test(d) ? '' : `<b class="sn">${fmtD(d)}, day?</b>`}<input type="date" max="${today}" data-f="date|${u}|${d}" value="${ISO.test(d) ? d : ''}"><button class="x" data-act="rmdate|${u}|${d}" title="Remove">×</button></span>`).join('') || '<span style="color:var(--fg2)">Not yet</span>'}</div></div>`);
     }
     if ((i.done || i.watched.length) && !this.perPerson(i)) f.push(`<div class="f"><label>${i.to ? `${esc(i.to)}’s` : 'Our'} rating</label><div class="rate">${this.rateBtns(i.rating, (k) => `rate|${u}|${k}`)}</div></div>`);
     else if (i.done || i.watched.length) f.push(`<div class="f"><label>Our ratings</label>${this.personRatings(i).map(([p, cur]) =>

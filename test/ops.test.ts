@@ -147,3 +147,36 @@ test('ratings are half stars, 0 clears', () => {
   ops.patch(as(ann), id, { rating: 0 });
   assert.equal(getEntry(db, id)!.rating, 0);
 });
+
+test('ratings change only for the people named; off Together, only the owner’s counts', () => {
+  const { db, ann, ben, as } = setup();
+  const id = ops.create(as(ann), { ...movie(12), watched: ['2026-12-01'] }).id;
+  ops.patch(as(ann), id, { ratings: { Ann: 3 } });
+  ops.patch(as(ben), id, { ratings: { Ben: 4.5 } });
+  assert.deepEqual(getEntry(db, id)!.ratings, { Ann: 3, Ben: 4.5 });
+  // Ann's page still shows it on Together, but it's on Ben's list by now.
+  const his = ops.create(as(ben), { ...movie(13), to: 'Ben', watched: ['2026-12-01'], rating: 5 }).id;
+  ops.patch(as(ann), his, { ratings: { Ann: 3 } });
+  ops.patch(as(ann), his, { ratings: { Ann: 3, Ben: 5 }, rating: 0 });
+  assert.equal(getEntry(db, his)!.rating, 5);
+});
+
+// A phone can keep a page from before 2026-12-23 open for days; it sends whole lists where the page now sends one change.
+test('requests from the page before still work: every rating, date and season at once', () => {
+  const { db, ann, as } = setup();
+  const m = ops.create(as(ann), movie(14)).id;
+  ops.patch(as(ann), m, { watched: ['2026-12-01'], wq: false, dropped: '', started: '', ratings: { Ann: 3, Ben: 4 }, rating: 0 });
+  assert.deepEqual(getEntry(db, m)!.ratings, { Ann: 3, Ben: 4 });
+  ops.patch(as(ann), m, { ratings: { Ann: 0, Ben: 4 }, rating: 0 });
+  assert.deepEqual(getEntry(db, m)!.ratings, { Ben: 4 });
+  ops.patch(as(ann), m, { watched: [], wq: true });
+  assert.ok(getEntry(db, m)!.wq); assert.deepEqual(getEntry(db, m)!.watched, []);
+  const x = ops.create(as(ann), { list: 'halloween', title: 'Spooky' }).id;
+  ops.patch(as(ann), x, { watched: ['2025-10-31', '2026-10-31'], rating: 4 });
+  ops.patch(as(ann), x, { watched: ['2026-10-31'] });
+  assert.deepEqual(getEntry(db, x)!.watched, ['2026-10-31']); assert.equal(getEntry(db, x)!.rating, 4);
+  const s = ops.create(as(ann), { list: 'shows', title: 'Serial' }).id;
+  ops.patch(as(ann), s, { log: { 1: '2026-11-01', 2: '' }, started: '2026-10-01', progress: '', dropped: '', watched: [], wq: false });
+  ops.patch(as(ann), s, { log: { 2: '' } });
+  assert.deepEqual(getEntry(db, s)!.log, { 2: '' }); assert.equal(getEntry(db, s)!.started, '2026-10-01');
+});

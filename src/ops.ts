@@ -117,9 +117,13 @@ function touch(db: DB, id: number): void {
   db.prepare("UPDATE entry SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(id);
 }
 // Ratings for an entry: per person on Together movies/shows, the owner's on an own list, one shared on holiday lists.
+// ratings holds only the people whose stars change. If the title has left Together since the page looked, the owner's count.
 function applyRatings(db: DB, e: Raw, p: { rating?: unknown; ratings?: Record<string, unknown> }): void {
-  if (p.ratings && !e.owner_id && !HOLIDAY.has(e.list)) {
-    for (const [name, n] of Object.entries(p.ratings)) setRating(db, e.id, mustPerson(db, name).id, n);
+  if (p.ratings && !HOLIDAY.has(e.list)) {
+    for (const [name, n] of Object.entries(p.ratings)) {
+      const who = mustPerson(db, name).id;
+      if (!e.owner_id || e.owner_id === who) setRating(db, e.id, who, n);
+    }
   } else if (p.rating !== undefined) {
     setRating(db, e.id, HOLIDAY.has(e.list) ? null : e.owner_id, p.rating);
   }
@@ -217,6 +221,9 @@ export interface Patch {
   title?: string; added?: string; started?: string; progress?: string; dropped?: string;
   watched?: string[]; wq?: boolean; log?: Record<string, string>; seasons?: number;
   rating?: number; ratings?: Record<string, number>; note?: string;
+  // watched and log above replace the whole list. These change only the dates and seasons named, so what the other
+  // person added since this page last looked stays.
+  watchedAdd?: string[]; watchedDrop?: string[]; logSet?: Record<string, string>; logDrop?: number[];
 }
 
 export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
@@ -224,7 +231,8 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
   let token = '';
   tx(db, () => {
     const e = raw(db, id);
-    const togetherWatch = (p.watched !== undefined || p.wq !== undefined) && !e.owner_id && !HOLIDAY.has(e.list);
+    const watching = [p.watched, p.wq, p.watchedAdd, p.watchedDrop].some((x) => x !== undefined);
+    const togetherWatch = watching && !e.owner_id && !HOLIDAY.has(e.list);
     const s = snap(db, togetherWatch ? affected(db, id) : [id]);
     const tRow = db.prepare('SELECT id, name, seasons FROM title WHERE id = ?').all(e.title_id);
     if (p.title !== undefined) {
@@ -240,9 +248,10 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
       if (!p.dropped) db.prepare('UPDATE entry SET dropped = 0, dropped_on = NULL WHERE id = ?').run(id);
       else db.prepare('UPDATE entry SET dropped = 1, dropped_on = ? WHERE id = ?').run(ISO.test(p.dropped) ? p.dropped : null, id);
     }
-    if (p.watched !== undefined || p.wq !== undefined) {
+    if (watching) {
       const cur = getEntry(db, id)!;
-      setWatches(db, id, p.watched ?? cur.watched, p.wq ?? cur.wq);
+      const kept = (p.watched ?? cur.watched).filter((d) => !p.watchedDrop?.includes(d));
+      setWatches(db, id, [...kept, ...(p.watchedAdd ?? [])], p.wq ?? cur.wq);
     }
     if (p.log !== undefined) {
       db.prepare('DELETE FROM season_done WHERE entry_id = ?').run(id);
@@ -250,6 +259,13 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
         const k = Math.round(+n);
         if (k >= 1 && k <= 99) db.prepare('INSERT INTO season_done (entry_id, season, finished_on) VALUES (?, ?, ?)').run(id, k, ISO.test(d) ? d : null);
       }
+    }
+    for (const n of p.logDrop ?? []) db.prepare('DELETE FROM season_done WHERE entry_id = ? AND season = ?').run(id, Math.round(+n));
+    for (const [n, d] of Object.entries(p.logSet ?? {})) {
+      const k = Math.round(+n);
+      // "Date not recorded" doesn't wipe a date that's already there.
+      if (k >= 1 && k <= 99) db.prepare(`INSERT INTO season_done (entry_id, season, finished_on) VALUES (?, ?, ?)
+        ON CONFLICT (entry_id, season) DO UPDATE SET finished_on = IFNULL(excluded.finished_on, finished_on)`).run(id, k, ISO.test(d) ? d : null);
     }
     applyRatings(db, e, p);
     if (togetherWatch && isDone(db, id)) absorb(db, id);
@@ -324,7 +340,7 @@ function watchedCopy(db: DB, me: Person, src: Raw, p: Person, w: WatchIn): numbe
 }
 
 // ✓ on a Together title from a person's list, "Just me": a watched copy goes into that person's own list (with
-// their rating). With two people the Together title becomes the other person's own to-watch; with more, it stays
+// their rating). With two people the Together title becomes the other person's own (with their rating); with more, it stays
 // Together for the rest (minus this person's rating, which moved to their copy).
 export function justMe(c: Ctx, id: number, who: string, w: WatchIn): { undo: string } {
   const { db, me } = c;
@@ -338,7 +354,7 @@ export function justMe(c: Ctx, id: number, who: string, w: WatchIn): { undo: str
     const copy = watchedCopy(db, me, e, p, { ...w, rating });
     if (rest.length === 1) {
       db.prepare('UPDATE entry SET owner_id = ?, recommended_by = ? WHERE id = ?').run(rest[0].id, rest[0].id, id);
-      db.prepare('DELETE FROM rating WHERE entry_id = ?').run(id);
+      db.prepare('DELETE FROM rating WHERE entry_id = ? AND IFNULL(person_id, 0) != ?').run(id, rest[0].id);
     } else db.prepare('DELETE FROM rating WHERE entry_id = ? AND person_id = ?').run(id, p.id);
     s.created.push(copy);
     token = keep(s);
