@@ -295,8 +295,9 @@ export function makeServer(o: Options) {
   };
 
   return createServer(async (req, res) => {
-    const url = new URL(req.url || '/', 'http://x');
     try {
+      const url = URL.parse(req.url || '/', 'http://x');
+      if (!url) throw new Bad('Not an address'); // 'GET //'
       if (url.pathname.startsWith('/api/')) await api(req, res, url);
       else if (url.pathname.startsWith('/poster/')) await poster(req, res, url.pathname.slice('/poster'.length));
       else files(req, res, url.pathname);
