@@ -39,6 +39,7 @@ function show(id) {
   try { localStorage.setItem('mv-route', id); } catch (e) { /* private mode */ }
   if (!els[id]) { els[id] = PAGES[id].make(); $('#main').append(els[id]); }
   for (const [k, el] of Object.entries(els)) el.hidden = k !== id;
+  els[id].shown?.(); // pages don't redraw while hidden
   drawTop(); drawSide();
   window.scrollTo(0, 0);
   return els[id];

@@ -25,18 +25,38 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const norm = (t) => String(t || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 const posterUrl = (p) => `/poster${p}`;
 
+// Date formatters are slow to make and a long list shows hundreds of dates, so each kind is made once.
+const DTF = new Map();
+const dtf = (lang, o) => {
+  const k = lang + JSON.stringify(o);
+  if (!DTF.has(k)) DTF.set(k, new Intl.DateTimeFormat(lang, o));
+  return DTF.get(k);
+};
 const fmtD = (d, o = { month: 'short', day: 'numeric', year: 'numeric' }) => {
   if (!d) return '';
   if (/^\d{4}$/.test(d)) return d; // only the year known
   if (/^\d{4}-\d{2}$/.test(d)) o = { month: 'short', year: 'numeric' }; // day not known
   const [y, mo, dd = 1] = d.split('-').map(Number);
-  return new Intl.DateTimeFormat('en-US', { ...o, timeZone: 'UTC' }).format(new Date(Date.UTC(y, mo - 1, dd)));
+  return dtf('en-US', { ...o, timeZone: 'UTC' }).format(new Date(Date.UTC(y, mo - 1, dd)));
 };
 const monthKey = (d) => d.slice(0, 7);
 const fmtLen = (min) => (min >= 60 ? `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ''}` : `${min}m`); // 112 -> 1h 52m
 const fmtMonth = (k) => fmtD(`${k}-01`, { month: 'long', year: 'numeric' });
 
 function hue(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
+// Redraws an open card (from `fresh`) around the comment being typed in it: the box itself never leaves the page, so the
+// words, the cursor and the phone's keyboard stay.
+function redrawAround(card, fresh) {
+  let a = card.querySelector('[data-cmt]'), b = fresh.querySelector('[data-cmt]');
+  if (!b) return fresh; // closed by now
+  for (; a !== card; a = a.parentNode, b = b.parentNode) {
+    for (const x of [...a.parentNode.childNodes]) if (x !== a) x.remove();
+    const xs = [...b.parentNode.childNodes], n = xs.indexOf(b);
+    a.before(...xs.slice(0, n)); a.after(...xs.slice(n + 1));
+  }
+  card.className = fresh.className;
+  return card;
+}
 function initial(t) { const s = t.replace(/^(the|a|an)\s+/i, ''); return (s.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase(); }
 
 const STYLE = `
@@ -319,7 +339,7 @@ class MvList extends HTMLElement {
 
   // ---------- dates ----------
   get tz() { return TZ; }
-  today() { return new Intl.DateTimeFormat('en-CA', { timeZone: this.tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+  today() { return dtf('en-CA', { timeZone: this.tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
   // A holiday season's year. Christmas movies watched in January still count for the Christmas just gone.
   seasonOf(d) { const y = +d.slice(0, 4); return this._config.theme === 'christmas' && +d.slice(5, 7) === 1 ? y - 1 : y; }
   get season() { return this.seasonOf(this.today()); }
@@ -653,7 +673,9 @@ class MvList extends HTMLElement {
     try { await this.link(uid, r); this.toast(`Poster set: ${r.title}${r.year ? ` (${r.year})` : ''}`); } catch (e) { this.toast(`Couldn’t set it: ${e.message || e}`); }
   }
   posterError(img) {
-    if (img?.tagName === 'IMG' && img.closest?.('.poster')) img.remove();
+    if (img?.tagName !== 'IMG') return;
+    const card = img.closest('.item'); if (card) card._html = null; // drawn afresh next time, so the picture gets another try
+    if (img.closest('.poster')) img.remove();
   }
 
   onQuery() {
@@ -774,7 +796,7 @@ class MvList extends HTMLElement {
     }
     if (a === 'rmdate') return this.save(it, { watchedDrop: [x] });
     if (a === 'del') {
-      if (this._confirm !== uid) { this._confirm = uid; el.classList.add('sure'); el.textContent = 'Tap again to delete'; return; }
+      if (this._confirm !== uid) { this._confirm = uid; return this._renderLists(true); }
       this._confirm = null; this._open.delete(uid);
       return this.call('DELETE', `/api/entries/${it.id}`, null, `Deleted “${it.title}”`); // undo brings it back, comments and all
     }
@@ -814,10 +836,19 @@ class MvList extends HTMLElement {
     this.toast(d ? `${d.to}, try “${p.title}”${p.from && p.from !== p.to ? ` (${p.from}’s pick)` : ''} ${this._t.deco[1]}` : `Tonight: “${p.title}” ${this._t.deco[1]}`);
   }
   highlight(uid) {
-    this._hl = uid; this._renderLists(true);
+    this.light(uid); this._renderLists(true);
     const el = this.shadowRoot.querySelector(`[data-uid="${CSS.escape(uid)}"]`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    clearTimeout(this._hlT); this._hlT = setTimeout(() => { this._hl = null; this.shadowRoot.querySelector('.item.hl')?.classList.remove('hl'); }, 3500);
+  }
+  // Lights a card up for a few seconds. Not part of the card's HTML: showLit() puts it on after each redraw.
+  light(uid) {
+    this._hl = uid;
+    clearTimeout(this._hlT); this._hlT = setTimeout(() => { this._hl = null; this.showLit(); }, 3500);
+  }
+  showLit() {
+    const was = this.shadowRoot.querySelector('.item.hl'), el = this._hl && this.shadowRoot.querySelector(`[data-uid="${CSS.escape(this._hl)}"]`);
+    if (was === el) return;
+    was?.classList.remove('hl'); el?.classList.add('hl');
   }
   toast(msg, undo = false) {
     this.$('tmsg').textContent = msg; this.$('tundo').hidden = !undo || !this._undo;
@@ -902,23 +933,57 @@ class MvList extends HTMLElement {
 
   _renderLists(force) {
     if (!this.shadowRoot) return;
+    if (this.hidden && !force) { this._stale = true; return; } // another page is on screen: shown() catches up
+    this._stale = false;
     this.loadProviders();
     if (!force && this.editing()) { this._pending = true; return; }
     this._pending = false;
     const all = this.model();
     this._all = all;
     const m = all.filter((i) => this.inView(i, this._view));
-    if (this._newId) { const n = m.find((i) => i.uid === this._newId); if (n) { this._newId = null; this._hl = n.uid; clearTimeout(this._hlT); this._hlT = setTimeout(() => { this._hl = null; }, 3500); } }
-    try { this.$('hero').innerHTML = this.heroHTML(m); } catch (e) { console.error('hc-watchlist', e); }
-    try { this.$('views').innerHTML = this.viewsHTML(all); } catch (e) { console.error('hc-watchlist', e); }
-    let html;
-    if (this._loadErr) html = `<div class="empty"><b>⚠️</b>Couldn’t load ${esc(this._config.list)}: ${esc(this._loadErr)}</div>`;
-    else if (!this._items) html = `<div class="empty"><b>⏳</b>Loading…</div>`;
+    if (this._newId) { const n = m.find((i) => i.uid === this._newId); if (n) { this._newId = null; this.light(n.uid); } }
+    try { this.put('hero', this.heroHTML(m)); } catch (e) { console.error('hc-watchlist', e); }
+    try { this.put('views', this.viewsHTML(all)); } catch (e) { console.error('hc-watchlist', e); }
+    let parts;
+    if (this._loadErr) parts = [`<div class="empty"><b>⚠️</b>Couldn’t load ${esc(this._config.list)}: ${esc(this._loadErr)}</div>`];
+    else if (!this._items) parts = ['<div class="empty"><b>⏳</b>Loading…</div>'];
     else {
-      try { html = this._kind === 'holiday' ? this.holidayHTML(m) : this._kind === 'shows' ? this.showsHTML(m) : this.moviesHTML(m); }
-      catch (e) { console.error('hc-watchlist', e); html = `<div class="empty"><b>⚠️</b>Something went wrong showing this list: ${esc(e.message)}</div>`; }
+      try { parts = this._kind === 'holiday' ? this.holidayHTML(m) : this._kind === 'shows' ? this.showsHTML(m) : this.moviesHTML(m); }
+      catch (e) { console.error('hc-watchlist', e); parts = [`<div class="empty"><b>⚠️</b>Something went wrong showing this list: ${esc(e.message)}</div>`]; }
     }
-    this.$('lists').innerHTML = html;
+    this.draw(parts.filter(Boolean));
+    this.showLit();
+  }
+  // Back on screen (app.js): draws what changed while another page was showing.
+  shown() { if (this._stale) this._renderLists(); }
+  put(id, html) { const el = this.$(id); if (el._html !== html) el.innerHTML = el._html = html; }
+  // Puts the list on the page, changing only what's different: `parts` has the HTML of each element in it (a card, a
+  // heading), and one drawn from the same HTML before stays as it is. In a list of 800 that's nearly all of them.
+  // So anything that changes how a card looks has to be in its HTML (or, like the glow, be put back after).
+  draw(parts) {
+    const box = this.$('lists'), focus = this.shadowRoot.activeElement;
+    const old = new Map([...box.children].map((el) => [el._html, el])), typing = new Map();
+    for (const det of box.querySelectorAll('.det')) {
+      const card = det.parentNode, c = det.querySelector('[data-cmt]');
+      if (c.value || c === focus) typing.set(card.dataset.uid, card);
+      // A field left with something that wasn't saved (an emptied title or date) goes back to what is.
+      if ([...det.querySelectorAll('[data-f]')].some((f) => f.value !== f.defaultValue)) old.delete(card._html);
+    }
+    const tpl = document.createElement('template');
+    tpl.innerHTML = parts.filter((html) => !old.has(html)).join('');
+    const made = [...tpl.content.children];
+    const els = parts.map((html) => {
+      if (old.has(html)) return old.get(html);
+      let el = made.shift();
+      if (typing.has(el.dataset.uid)) el = redrawAround(typing.get(el.dataset.uid), el);
+      el._html = html;
+      return el;
+    });
+    const keep = new Set(els);
+    for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+    let at = box.firstChild;
+    for (const el of els) if (el === at) at = at.nextSibling; else box.insertBefore(el, at);
+    if (focus?.isConnected && this.shadowRoot.activeElement !== focus) focus.focus({ preventScroll: true }); // its card moved
   }
 
   // The Together | each person's list switch. Each shows how many are still to watch there.
@@ -1002,7 +1067,12 @@ class MvList extends HTMLElement {
   // yourself. It asks when and your rating, and puts a watched copy in your own list (or marks the one already there).
   // twin(): the same title in person p's list (same TMDB id, or the same title when either isn't linked).
   twin(i, p) {
-    return (this._all || []).find((x) => x.uid !== i.uid && this.inView(x, p) && this.same(x, i));
+    if (this._byTitle?.all !== this._all) { // looked up for every watched card, so by TMDB id and by name
+      const m = this._byTitle = new Map(); m.all = this._all;
+      for (const x of this._all || []) for (const k of [x.tmdb, `=${norm(x.title)}`]) if (k) m.has(k) ? m.get(k).push(x) : m.set(k, [x]);
+    }
+    const like = (k) => (this._byTitle.get(k) || []).find((x) => x.uid !== i.uid && this.inView(x, p) && this.same(x, i));
+    return like(i.tmdb) || like(`=${norm(i.title)}`);
   }
   canSeeToo(i) {
     const me = this.person(this.me());
@@ -1048,10 +1118,11 @@ class MvList extends HTMLElement {
     const h = hue(i.title);
     return `<div class="poster" style="background:linear-gradient(160deg,hsl(${h} 65% 52%),hsl(${(h + 45) % 360} 70% 28%))">${esc(initial(i.title))}${i.poster ? `<img src="${esc(posterUrl(i.poster))}" data-pp="${esc(i.poster)}" alt="" loading="lazy">` : ''}${i.done || i.thisSeason ? '<em>✅</em>' : ''}${i.from && i.to ? `<span class="by" title="${i.from === i.to ? `${esc(i.from)}’s pick` : `${esc(i.from)} recommended it`}">${this.av(i.from)}</span>` : ''}</div>`;
   }
+  // The parts of the page's list (see draw()): each of these returns one piece of HTML per element.
   byMonth(list, dateOf) {
     const groups = new Map();
     for (const i of list) { const k = dateOf(i) ? monthKey(dateOf(i)) : 'unknown'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
-    return [...groups].map(([k, items]) => `<div class="month">${k === 'unknown' ? 'Date not recorded' : fmtMonth(k)} · ${items.length}</div>${items.map((i) => this.itemHTML(i)).join('')}`).join('');
+    return [...groups].flatMap(([k, items]) => [`<div class="month">${k === 'unknown' ? 'Date not recorded' : fmtMonth(k)} · ${items.length}</div>`, ...items.map((i) => this.itemHTML(i))]);
   }
   sortAdded(a, b) { return (a.added || '9999').localeCompare(b.added || '9999') || a.pos - b.pos; }
   sortDone(a, b) { return (b.last || '').localeCompare(a.last || '') || b.pos - a.pos; }
@@ -1060,11 +1131,11 @@ class MvList extends HTMLElement {
     const [up, hid] = this.streamable(m.filter((i) => !i.done).sort((a, b) => this.sortAdded(a, b)));
     const done = m.filter((i) => i.done).sort((a, b) => this.sortDone(a, b));
     const d = this.dir;
-    return this.filterRow(hid) + this.sec(d ? `For ${d.to} to watch` : 'Up next', up.length) + (up.length ? up.map((i) => this.itemHTML(i)).join('')
-      : this.empty('🍿', d ? (done.length ? `${esc(d.to)}’s watched every one! Add another above.`
+    return [this.filterRow(hid), this.sec(d ? `For ${d.to} to watch` : 'Up next', up.length), ...(up.length ? up.map((i) => this.itemHTML(i))
+      : [this.empty('🍿', d ? (done.length ? `${esc(d.to)}’s watched every one! Add another above.`
           : d.from === d.to ? 'Add movies you want to watch. “Move to Together” (tap one) moves it there.' : `Recommend a movie you think ${esc(d.to)} should see.`)
-        : done.length ? 'All caught up! Add the next one above.' : 'Add a movie you both want to see.'))
-      + (done.length ? this.sec(d ? `${d.to} watched` : 'Watched', done.length, 'newest first') + this.byMonth(done, (i) => i.last) : '');
+        : done.length ? 'All caught up! Add the next one above.' : 'Add a movie you both want to see.')]),
+      ...(done.length ? [this.sec(d ? `${d.to} watched` : 'Watched', done.length, 'newest first'), ...this.byMonth(done, (i) => i.last)] : [])];
   }
   showsHTML(m) {
     const recent = (i) => i.lastSDate || i.started || '';
@@ -1073,11 +1144,11 @@ class MvList extends HTMLElement {
     const done = m.filter((i) => i.done).sort((a, b) => this.sortDone(a, b));
     const drop = m.filter((i) => i.dropped).sort((a, b) => b.dropped.localeCompare(a.dropped));
     const d = this.dir;
-    return this.filterRow(hid) + (now.length ? this.sec(d ? `${d.to} is watching` : 'Watching now', now.length) + now.map((i) => this.itemHTML(i)).join('') : '')
-      + this.sec(d ? `For ${d.to} to start` : 'Up next', up.length) + (up.length ? up.map((i) => this.itemHTML(i)).join('')
-        : this.empty('📺', d ? (d.from === d.to ? 'Add shows you want to watch. “Move to Together” (tap one) moves it there.' : `Recommend a show to ${esc(d.to)}. Tap ▶ when ${esc(d.to)} starts it.`) : 'Add a show you want to start. Tap ▶ when you begin it.'))
-      + (done.length ? this.sec(d ? `${d.to} finished` : 'Finished', done.length, 'newest first') + this.byMonth(done, (i) => i.last) : '')
-      + (drop.length ? this.sec('Dropped', drop.length, 'stopped before the end') + drop.map((i) => this.itemHTML(i)).join('') : '');
+    return [this.filterRow(hid), ...(now.length ? [this.sec(d ? `${d.to} is watching` : 'Watching now', now.length), ...now.map((i) => this.itemHTML(i))] : []),
+      this.sec(d ? `For ${d.to} to start` : 'Up next', up.length), ...(up.length ? up.map((i) => this.itemHTML(i))
+        : [this.empty('📺', d ? (d.from === d.to ? 'Add shows you want to watch. “Move to Together” (tap one) moves it there.' : `Recommend a show to ${esc(d.to)}. Tap ▶ when ${esc(d.to)} starts it.`) : 'Add a show you want to start. Tap ▶ when you begin it.')]),
+      ...(done.length ? [this.sec(d ? `${d.to} finished` : 'Finished', done.length, 'newest first'), ...this.byMonth(done, (i) => i.last)] : []),
+      ...(drop.length ? [this.sec('Dropped', drop.length, 'stopped before the end'), ...drop.map((i) => this.itemHTML(i))] : [])];
   }
   seasonsMeta(i) {
     if (!i.logN.length) return '';
@@ -1095,21 +1166,20 @@ class MvList extends HTMLElement {
     const sorted = [...m].sort((a, b) => (a.thisSeason - b.thisSeason) || (a.thisSeason ? (a.seasonDates[0] || '').localeCompare(b.seasonDates[0] || '') : this.sortAdded(a, b)));
     const [notYet, hid] = this.streamable(sorted.filter((i) => !i.thisSeason));
     const list = [...notYet, ...sorted.filter((i) => i.thisSeason)];
-    let html = this.filterRow(hid) + this.sec(`${t.season} ${s}`, null, `${m.filter((i) => i.thisSeason).length} of ${m.length} watched`)
-      + (list.length ? list.map((i) => this.itemHTML(i)).join('') : this.empty(t.deco[0], `Add your ${t.season} favorites above. They come back every year.`));
+    const parts = [this.filterRow(hid), this.sec(`${t.season} ${s}`, null, `${m.filter((i) => i.thisSeason).length} of ${m.length} watched`),
+      ...(list.length ? list.map((i) => this.itemHTML(i)) : [this.empty(t.deco[0], `Add your ${t.season} favorites above. They come back every year.`)])];
     // History: every year's watches, newest year first.
     const years = new Map();
     for (const i of m) for (const d of i.watched) { const y = this.seasonOf(d); if (!years.has(y)) years.set(y, []); years.get(y).push([d, i.title]); }
     const ys = [...years.keys()].sort((a, b) => b - a);
     if (ys.length) {
-      html += this.sec('History', null, 'every year we’ve watched');
-      html += ys.map((y) => {
+      parts.push(this.sec('History', null, 'every year we’ve watched'), ...ys.map((y) => {
         const rows = years.get(y).sort((a, b) => a[0].localeCompare(b[0]));
         return `<div class="hist"><div class="hh">${t.deco[0]} ${t.season} ${y}<small>${rows.length} ${rows.length === 1 ? 'movie' : 'movies'}</small></div>
           ${rows.map(([d, title]) => `<div class="hrow"><span>${esc(title)}</span><span class="d">${fmtD(d, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span></div>`).join('')}</div>`;
-      }).join('');
+      }));
     }
-    return html;
+    return parts;
   }
 
   itemHTML(i) {
@@ -1161,7 +1231,7 @@ class MvList extends HTMLElement {
       if (ys.length) yrs = `<div class="yrs">${ys.map((y) => `<span class="yr ${y === this.season ? 'now' : ''}">${y}</span>`).join('')}</div>`;
     }
     const open = this._open.has(i.uid);
-    return `<div class="item ${i.done || i.thisSeason ? 'done' : ''} ${i.dropped ? 'dropped' : ''} ${this._hl === i.uid ? 'hl' : ''}" data-uid="${u}">
+    return `<div class="item ${i.done || i.thisSeason ? 'done' : ''} ${i.dropped ? 'dropped' : ''}" data-uid="${u}">
       <div class="main" data-act="open|${u}">${this.poster(i)}<div class="info"><div class="t">${esc(i.title)}</div>
         <div class="meta">${meta.filter(Boolean).join('')}</div>${svc}${k === 'shows' && !i.done ? this.pips(i) : ''}${yrs}</div>${btn}</div>
       ${open ? this.detailsHTML(i) : ''}</div>`;
@@ -1236,7 +1306,7 @@ class MvList extends HTMLElement {
     if (k === 'shows' && i.done) acts.push(`<button class="b" data-act="unwatch|${u}">Not finished after all</button>`);
     if (k === 'shows' && (i.watching || i.done || i.dropped)) acts.push(`<button class="b" data-act="unstart|${u}">↩ Move it back to the watchlist</button>`);
     if (k === 'holiday' && i.thisSeason) acts.push(`<button class="b" data-act="unseason|${u}">Not watched this ${esc(this._t.season)}</button>`);
-    acts.push(`<button class="b del" data-act="del|${u}">Delete</button>`);
+    acts.push(this._confirm === i.uid ? `<button class="b del sure" data-act="del|${u}">Tap again to delete</button>` : `<button class="b del" data-act="del|${u}">Delete</button>`);
     // Move between Together and the two people's lists (e.g. "let's watch it together after all").
     if (this._views.length > 1) {
       f.push(`<div class="f"><label>Whose list</label><div class="acts">${this._views.filter((v) => v !== i.view).map((v) => v === 'us'
@@ -1356,11 +1426,13 @@ class MvStats extends HTMLElement {
     ch.querySelector('.tip').textContent = el.dataset.tip;
   }
   me() { return this._people.find((p) => p.toLowerCase() === (store.me?.name || '').toLowerCase()) || this._people[0]; }
-  today() { return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+  today() { return dtf('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
   person(n) { return this._people.find((p) => p.toLowerCase() === String(n).toLowerCase()) || String(n); }
 
   _changed() {
     if (!this.$) return;
+    if (this.hidden) { this._stale = true; return; } // another page is on screen: shown() catches up
+    this._stale = false;
     this._data = Object.fromEntries(SLISTS.map((k) => [k, (store.lists[k] || []).map((m) => {
       const dropped = !!m.dropped;
       const wq = !dropped && !m.watched.length && m.wq;
@@ -1374,10 +1446,12 @@ class MvStats extends HTMLElement {
       api('POST', '/api/credits', { keys: need })
         .then((r) => { this._cr = { ...(this._cr || {}), ...(r.titles || {}) }; for (const k of need) if (!r.titles?.[k]) this._crAsked.delete(k); })
         .catch((e) => console.warn('mv-stats: credits', e))
-        .finally(() => { this._crBusy = false; this.render(); });
+        .finally(() => { this._crBusy = false; if (this.hidden) this._stale = true; else this.render(); });
     }
     this.render();
   }
+
+  shown() { if (this._stale) this._changed(); }
 
   // ---------- numbers ----------
   rating(i, p) {
