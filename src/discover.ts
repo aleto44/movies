@@ -12,7 +12,7 @@
 // A batch: a growing share of niche picks (< 2,500 votes) that fit their taste, 2 random very popular ones (keeps the
 // popularity estimate honest), the rest best guesses; at most 7 per main genre.
 import type { DB, Person, ListId } from './db.ts';
-import { tx } from './db.ts';
+import { noteWhole, tx } from './db.ts';
 import type { Tmdb } from './tmdb.ts';
 import { pool } from './tmdb.ts';
 import type { Ctx } from './ops.ts';
@@ -370,6 +370,7 @@ export class Discover {
               if (db.prepare('INSERT OR IGNORE INTO season_done (entry_id, season, finished_on) VALUES (?, ?, NULL)').run(target, n).changes) added.push(n);
             }
           }
+          noteWhole(db, target);
           // The first tap leaves a rating I'd already given on my list alone unless I rate here.
           if (wasSeen || stars) setStars(db, target, me.id, stars);
         }
@@ -383,6 +384,7 @@ export class Discover {
         else {
           if (cur.watch_id) db.prepare('DELETE FROM watch WHERE id = ?').run(cur.watch_id);
           const target = this.record(me.id, kind).get(movieId)?.entryId;
+          if (target) noteWhole(db, target);
           if (target) for (const n of added) db.prepare('DELETE FROM season_done WHERE entry_id = ? AND season = ?').run(target, n);
         }
         // Still in this batch, or tapped in a search: forget it. From an older batch: back to "not seen".

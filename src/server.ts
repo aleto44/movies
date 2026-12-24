@@ -9,7 +9,7 @@ import { LISTS, people, everyone, tx } from './db.ts';
 import { allLists, getEntry } from './model.ts';
 import * as ops from './ops.ts';
 import { Bad } from './ops.ts';
-import { Tmdb, KEY_RE, POSTER_RE, providers, catalog, readCredits, refreshDetails, upsertTitle } from './tmdb.ts';
+import { Tmdb, checkSeasons, KEY_RE, POSTER_RE, providers, catalog, readCredits, refreshDetails, upsertTitle } from './tmdb.ts';
 import * as push from './push.ts';
 import { openApp } from './roku.ts';
 import { Discover, type Kind } from './discover.ts';
@@ -79,8 +79,11 @@ export function makeServer(o: Options) {
     const ids = (db.prepare('SELECT id FROM title WHERE tmdb_id IS NOT NULL AND details_at IS NULL LIMIT 50').all() as { id: number }[]).map((r) => r.id);
     if (ids.length && await refreshDetails(db, tmdb, ids)) bump();
   };
-  setTimeout(() => backfill().catch(() => {}), 5000).unref();
-  setInterval(() => backfill().catch(() => {}), 3600_000).unref();
+  // New seasons of the shows on our lists.
+  const newSeasons = async () => { if (await checkSeasons(db, tmdb)) bump(); };
+  const hourly = () => { backfill().catch(() => {}); newSeasons().catch((e) => console.warn(`new seasons: ${(e as Error).message}`)); };
+  setTimeout(hourly, 5000).unref();
+  setInterval(hourly, 3600_000).unref();
 
   const api = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
     const p = url.pathname;

@@ -3,7 +3,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DB } from './db.ts';
-import { getSetting, setSetting, tx } from './db.ts';
+import { getSetting, noteWhole, setSetting, tx } from './db.ts';
 
 const API = 'https://api.themoviedb.org/3';
 const IMG = 'https://image.tmdb.org/t/p';
@@ -11,6 +11,7 @@ const REGION = 'US';
 export const PROV_KINDS = ['flatrate', 'free', 'ads', 'rent', 'buy'] as const;
 const PROV_TTL = 3 * 86400_000;
 const DETAILS_TTL = 90 * 86400_000;
+const SEASONS_TTL = 7 * 86400_000;
 const CAST_N = 8;
 // Stores where you only rent or buy, and JustWatch's own channels: not services anyone subscribes to.
 const NOT_SERVICES = new Set(['amazon video', 'apple tv store', 'google play movies', 'youtube', 'fandango at home', 'microsoft store',
@@ -84,7 +85,7 @@ export class Tmdb {
     let runtime = 0;
     let seasons = 0;
     if (kind === 'tv') {
-      seasons = d.number_of_seasons || 0;
+      seasons = seasonsOut(d) || d.number_of_seasons || 0;
       // A show's length is a typical episode's: the median of its latest season (a long finale doesn't count).
       let ep: number[] = [];
       const ss = (d.seasons || []).filter((s: any) => s.season_number).sort((a: any, b: any) => b.season_number - a.season_number);
@@ -166,6 +167,7 @@ export function upsertTitle(db: DB, d: Details, name: string): number {
     id = Number(db.prepare(`INSERT INTO title (name, original_name, year, poster, runtime, overview, language, score, votes, details_at, kind, tmdb_id, seasons)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...vals, d.type, d.id, d.seasons || null).lastInsertRowid);
   }
+  if (d.type === 'tv') noteShow(db, id);
   storeCredits(db, id, d);
   return id;
 }
@@ -273,11 +275,11 @@ export function readCredits(db: DB, titleId: number): Credits {
 }
 
 // Fills in details for linked titles that have none yet, or that are older than 90 days.
-export async function refreshDetails(db: DB, tmdb: Tmdb, titleIds: number[], limit = 300): Promise<number> {
+export async function refreshDetails(db: DB, tmdb: Tmdb, titleIds: number[], limit = 300, ttl = DETAILS_TTL): Promise<number> {
   const now = Date.now();
   const need = titleIds.map((id) => db.prepare('SELECT id, kind, tmdb_id, name, details_at FROM title WHERE id = ? AND tmdb_id IS NOT NULL').get(id) as
     { id: number; kind: 'movie' | 'tv'; tmdb_id: number; name: string; details_at: string | null } | undefined)
-    .filter((t) => t && (!t.details_at || now - Date.parse(t.details_at) > DETAILS_TTL)).slice(0, limit);
+    .filter((t) => t && (!t.details_at || now - Date.parse(t.details_at) > ttl)).slice(0, limit);
   let n = 0;
   await pool(need, 6, async (t) => {
     try {
@@ -287,6 +289,36 @@ export async function refreshDetails(db: DB, tmdb: Tmdb, titleIds: number[], lim
     } catch (e) {
       console.warn(`details for ${t!.kind}/${t!.tmdb_id}: ${(e as Error).message}`);
     }
+  });
+  return n;
+}
+
+// A show can be marked finished before we know how many seasons it has.
+function noteShow(db: DB, titleId: number): void {
+  for (const e of db.prepare("SELECT id FROM entry WHERE title_id = ? AND list = 'shows'").all(titleId) as { id: number }[]) noteWhole(db, e.id);
+}
+
+// How many seasons of a show are out: TMDB's own count includes ones that are only announced.
+export function seasonsOut(d: any, today = new Date().toISOString().slice(0, 10)): number {
+  return Math.max(0, ...(d.seasons || []).filter((s: any) => s.season_number > 0 && s.air_date && s.air_date <= today).map((s: any) => s.season_number));
+}
+
+// Looks up which shows on our lists have a new season, each about once a week, a few at a time. Only the count is
+// touched, and only when TMDB's goes up: one that was set lower by hand stays.
+export async function checkSeasons(db: DB, tmdb: Tmdb, limit = 20): Promise<number> {
+  const old = new Date(Date.now() - SEASONS_TTL).toISOString();
+  const due = db.prepare(`SELECT id, tmdb_id FROM title WHERE kind = 'tv' AND tmdb_id IS NOT NULL AND (seasons_at IS NULL OR seasons_at < ?)
+    AND EXISTS (SELECT 1 FROM entry WHERE title_id = title.id AND NOT dropped) ORDER BY seasons_at LIMIT ?`).all(old, limit) as { id: number; tmdb_id: number }[];
+  let n = 0;
+  await pool(due, 3, async (t) => {
+    let out = 0, at = Date.now();
+    try { out = seasonsOut(await tmdb.get(`/tv/${t.tmdb_id}`)); } catch (e) {
+      console.warn(`seasons of tv/${t.tmdb_id}: ${(e as Error).message}`);
+      at -= SEASONS_TTL - 86400_000; // again tomorrow
+    }
+    if (out) n += Number(db.prepare('UPDATE title SET seasons = ? WHERE id = ? AND ? > IFNULL(seasons, 0) AND ? > IFNULL(tmdb_seasons, 0)').run(out, t.id, out, out).changes);
+    noteShow(db, t.id);
+    db.prepare('UPDATE title SET seasons_at = ?, tmdb_seasons = IFNULL(?, tmdb_seasons) WHERE id = ?').run(new Date(at).toISOString(), out || null, t.id);
   });
   return n;
 }

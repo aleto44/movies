@@ -37,7 +37,7 @@ if (cmd === 'serve') {
   console.log(JSON.stringify(r));
 } else if (cmd === 'refresh-details') {
   const ids = (db.prepare('SELECT id FROM title WHERE tmdb_id IS NOT NULL').all() as { id: number }[]).map((r) => r.id);
-  console.log(`refreshed ${await refreshDetails(db, tmdb, ids, 5000)}`);
+  console.log(`refreshed ${await refreshDetails(db, tmdb, ids, 5000, 0)}`);
 } else if (cmd === 'people') {
   console.log(everyone(db).map((p) => `${p.id} ${p.name} ${p.login ? '(Tailscale login set)' : '(no login)'}${p.hidden ? ' (removed)' : ''}`).join('\n'));
 } else {

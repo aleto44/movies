@@ -5,7 +5,7 @@
 //  - ratings belong to people (person_id), so moving between lists needs no rewriting of "Rating:" lines;
 //  - holiday lists have only Together, one shared rating, and every year's watches.
 import type { DB, ListId, Person } from './db.ts';
-import { HOLIDAY, LISTS, people, tx } from './db.ts';
+import { HOLIDAY, LISTS, people, noteWhole, tx } from './db.ts';
 import { getEntry } from './model.ts';
 import { norm } from './tmdb.ts';
 
@@ -122,6 +122,7 @@ function setWatches(db: DB, id: number, watched: string[] = [], wq = false): voi
   db.prepare('DELETE FROM watch WHERE entry_id = ?').run(id);
   for (const d of ws) db.prepare('INSERT INTO watch (entry_id, watched_on) VALUES (?, ?)').run(id, d);
   if (!ws.length && wq) db.prepare('INSERT INTO watch (entry_id, watched_on) VALUES (?, NULL)').run(id);
+  noteWhole(db, id);
 }
 function stars(n: unknown): number {
   return Math.max(0, Math.min(5, Math.round((Number(n) || 0) * 2) / 2));
@@ -175,6 +176,7 @@ function carry(db: DB, from: number, to: number, personId: number | null): void 
 }
 function copyWatches(db: DB, from: number, to: number): void {
   db.prepare('INSERT INTO watch (entry_id, watched_on) SELECT ?, watched_on FROM watch WHERE entry_id = ? ORDER BY id').run(to, from);
+  db.prepare('UPDATE entry SET whole_seasons = f.whole_seasons, skip_seasons = f.skip_seasons FROM (SELECT whole_seasons, skip_seasons FROM entry WHERE id = ?) AS f WHERE entry.id = ?').run(from, to);
 }
 // Someone's own entry became Together's: taking back their Discover mark mustn't undo anything there anymore.
 function settleMark(db: DB, personId: number, titleId: number): void {
@@ -274,6 +276,7 @@ export interface Patch {
   // watched and log above replace the whole list. These change only the dates and seasons named, so what the other
   // person added since this page last looked stays.
   watchedAdd?: string[]; watchedDrop?: string[]; logSet?: Record<string, string>; logDrop?: number[];
+  skipSeasons?: boolean; // a finished show: not going on with the seasons that came out since
   seasonSeen?: string;   // holiday lists: watched this season (its year), day not known; nothing to add if it has a date already
 }
 
@@ -294,6 +297,8 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
       if (name) db.prepare('UPDATE title SET name = ? WHERE id = ?').run(name, e.title_id);
     }
     if (p.seasons !== undefined) db.prepare('UPDATE title SET seasons = ? WHERE id = ?').run(Math.max(0, Math.min(99, Math.round(+p.seasons || 0))) || null, e.title_id);
+    if (p.seasons !== undefined) { db.prepare('UPDATE entry SET whole_seasons = NULL WHERE id = ?').run(id); noteWhole(db, id); }
+    if (p.skipSeasons) db.prepare('UPDATE entry SET skip_seasons = (SELECT seasons FROM title WHERE id = title_id) WHERE id = ?').run(id);
     if (p.added !== undefined && ISO.test(p.added)) db.prepare('UPDATE entry SET added_on = ? WHERE id = ?').run(p.added, id);
     if (p.started !== undefined) db.prepare('UPDATE entry SET started_on = ? WHERE id = ?').run(ISO.test(p.started) ? p.started : null, id);
     if (p.progress !== undefined) db.prepare('UPDATE entry SET progress = ? WHERE id = ?').run(String(p.progress).slice(0, 100) || null, id);

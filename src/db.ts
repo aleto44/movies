@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS title (
   year           INTEGER,
   poster         TEXT,                 -- TMDB image path, /abc.jpg
   runtime        INTEGER,              -- minutes; a show's is one typical episode
-  seasons        INTEGER,              -- shows: how many it has
+  seasons        INTEGER,              -- shows: how many it has (that are out); can be changed by hand
+  tmdb_seasons   INTEGER,              -- shows: how many were out by TMDB, last time we looked: a new one raises seasons
+  seasons_at     TEXT,                 -- shows: when we last looked
   overview       TEXT,
   language       TEXT,
   score          REAL,                 -- TMDB users' average, out of 10
@@ -89,6 +91,8 @@ CREATE TABLE IF NOT EXISTS entry (
   dropped_on     TEXT,                 -- NULL with dropped = 1: date not known
   note           TEXT,                 -- the old single note (new ones are comments)
   pos            INTEGER NOT NULL DEFAULT 0,
+  whole_seasons  INTEGER,              -- finished shows: how many seasons it had then (title.seasons may have grown since)
+  skip_seasons   INTEGER,              -- finished shows: not going on with the new ones, up to this one
   ha_uid         TEXT,                 -- the Home Assistant to-do item it was imported from
   updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   CHECK ((owner_id IS NULL) = (recommended_by IS NULL))
@@ -201,6 +205,7 @@ export function openMemory(): DB {
 
 // Version 2 (2026-12-16): Discover covers shows too (a kind on its tables); people can be hidden.
 // Version 3 (2026-12-16): a show marked in Discover can be "up to season N" rather than finished.
+// Version 4 (2026-12-23): new seasons are noticed; a finished show remembers how many it had.
 function migrate(db: DB): void {
   const v = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   if (v < 2) migrate2(db);
@@ -209,6 +214,17 @@ function migrate(db: DB): void {
     if (!cols.includes('seasons')) db.exec('ALTER TABLE discover_mark ADD COLUMN seasons INTEGER');
     if (!cols.includes('added_seasons')) db.exec('ALTER TABLE discover_mark ADD COLUMN added_seasons TEXT');
     db.exec('PRAGMA user_version = 3');
+  });
+  if (v < 4) tx(db, () => {
+    const add = (table: string, col: string, type: string) => {
+      if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    };
+    add('title', 'tmdb_seasons', 'INTEGER');
+    add('title', 'seasons_at', 'TEXT');
+    add('entry', 'whole_seasons', 'INTEGER');
+    add('entry', 'skip_seasons', 'INTEGER');
+    for (const e of db.prepare("SELECT id FROM entry WHERE list = 'shows'").all() as { id: number }[]) noteWhole(db, e.id);
+    db.exec('PRAGMA user_version = 4');
   });
 }
 function migrate2(db: DB): void {
@@ -234,6 +250,15 @@ function migrate2(db: DB): void {
     }
     db.exec('PRAGMA user_version = 2');
   });
+}
+
+// A show just finished remembers how many seasons that was; one that's no longer finished forgets it. Call it after
+// adding or removing watches.
+export function noteWhole(db: DB, entryId: number): void {
+  db.prepare(`UPDATE entry SET
+      whole_seasons = CASE WHEN done THEN IFNULL(whole_seasons, (SELECT seasons FROM title WHERE id = title_id)) END,
+      skip_seasons = CASE WHEN done THEN skip_seasons END
+    FROM (SELECT EXISTS (SELECT 1 FROM watch WHERE entry_id = ?) AS done) WHERE id = ? AND list = 'shows'`).run(entryId, entryId);
 }
 
 export function tx<T>(db: DB, fn: () => T): T {

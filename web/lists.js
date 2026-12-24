@@ -762,6 +762,13 @@ class MvList extends HTMLElement {
       }, all ? it : null);
     }
     if (a === 'rmseason') return this.save(it, { logDrop: [+x] });
+    if (a === 'next') { // a finished show with a new season: back to watching, with the ones we'd seen done
+      const seen = {};
+      for (let n = 1; n <= it.seasons; n++) if (it.log[n] === undefined) seen[n] = n === it.seasons ? it.last : '';
+      await this.save(it, { watched: [], wq: false, logSet: seen });
+      return this.toast(`“${it.title}” is under Watching now, for season ${it.seasons + 1} 📺`, true);
+    }
+    if (a === 'leave') { await this.save(it, { skipSeasons: true }); return this.toast(`“${it.title}” stays finished`, true); }
     if (a === 'seasons') { return this.save(it, { seasons: Math.max(0, Math.min(99, (it.seasons || it.lastS) + +x)) }); }
     if (a === 'drop') { await this.save(it, { dropped: today, watched: [], wq: false }); return this.toast(`Dropped “${it.title}”`, true); }
     if (a === 'resume') { await this.save(it, { dropped: '', watched: [], wq: false }); return this.toast(`“${it.title}” is back on`, true); }
@@ -1146,10 +1153,12 @@ class MvList extends HTMLElement {
     const recent = (i) => i.lastSDate || i.started || '';
     const now = m.filter((i) => i.watching).sort((a, b) => recent(b).localeCompare(recent(a)) || a.pos - b.pos);
     const [up, hid] = this.streamable(m.filter((i) => !i.done && !i.watching && !i.dropped).sort((a, b) => this.sortAdded(a, b)));
-    const done = m.filter((i) => i.done).sort((a, b) => this.sortDone(a, b));
+    const more = m.filter((i) => i.done && i.newSeasons).sort((a, b) => this.sortDone(a, b));
+    const done = m.filter((i) => i.done && !i.newSeasons).sort((a, b) => this.sortDone(a, b));
     const drop = m.filter((i) => i.dropped).sort((a, b) => b.dropped.localeCompare(a.dropped));
     const d = this.dir;
     return [this.filterRow(hid), ...(now.length ? [this.sec(d ? `${d.to} is watching` : 'Watching now', now.length), ...now.map((i) => this.itemHTML(i))] : []),
+      ...(more.length ? [this.sec('New season out', more.length), ...more.map((i) => this.itemHTML(i))] : []),
       this.sec(d ? `For ${d.to} to start` : 'Up next', up.length), ...(up.length ? up.map((i) => this.itemHTML(i))
         : [this.empty('📺', d ? (d.from === d.to ? 'Add shows you want to watch. “Move to Together” (tap one) moves it there.' : `Recommend a show to ${esc(d.to)}. Tap ▶ when ${esc(d.to)} starts it.`) : 'Add a show you want to start. Tap ▶ when you begin it.')]),
       ...(done.length ? [this.sec(d ? `${d.to} finished` : 'Finished', done.length, 'newest first'), ...this.byMonth(done, (i) => i.last)] : []),
@@ -1161,6 +1170,7 @@ class MvList extends HTMLElement {
     const what = i.logN.length === i.lastS ? (n === 1 ? 'Season 1' : `Seasons 1–${n}`) : `${n} seasons`;
     return `${what}${i.seasons ? ` of ${i.seasons}` : ''} done`;
   }
+  newOnes(i) { return i.newSeasons === i.seasons + 1 ? `Season ${i.newSeasons} is` : `Seasons ${i.seasons + 1}–${i.newSeasons} are`; }
   pips(i) {
     const total = Math.max(i.seasons, i.lastS);
     if (!total || total > 30) return '';
@@ -1207,8 +1217,10 @@ class MvList extends HTMLElement {
       const who = i.to ? `${esc(i.to)} ${k === 'shows' ? 'finished' : 'watched'}` : `${k === 'shows' ? 'Finished' : 'Watched'}${this._view !== 'us' ? ' together' : ''}`;
       meta.push(`<span class="ok">✓ ${who} ${i.last ? fmtD(i.last) : '(date not recorded)'}</span>`);
       if (k === 'shows' && (i.seasons || i.logN.length)) meta.push(`<span>${i.seasons || i.logN.length} season${(i.seasons || i.logN.length) === 1 ? '' : 's'}</span>`);
+      if (i.newSeasons) meta.push(`<span class="ok">${this.newOnes(i)} out</span>`);
       if (k === 'shows' && i.started) meta.push(`<span>Started ${fmtD(i.started)}</span>`);
-      btn = `<button class="check on" data-act="open|${u}" title="Details">✓</button>`;
+      btn = i.newSeasons ? `<button class="check play" data-act="next|${u}" title="Watch season ${i.seasons + 1}">▶</button>`
+        : `<button class="check on" data-act="open|${u}" title="Details">✓</button>`;
     } else {
       btn = k === 'shows' ? `<button class="check play" data-act="start|${u}" title="Start watching">▶</button>`
         : `<button class="check" data-act="toggle|${u}" title="Mark watched">✓</button>`;
@@ -1308,6 +1320,7 @@ class MvList extends HTMLElement {
     if (k === 'shows' && !i.done && !i.watching && !i.dropped) acts.push(`<button class="b p" data-act="start|${u}">▶ Start watching</button>`);
     if (k === 'shows' && !i.done && !i.dropped) acts.push(`<button class="b" data-act="toggle|${u}">${i.to ? esc(i.to) : 'We'} finished the whole show</button>`, `<button class="b" data-act="drop|${u}">Drop it (not continuing)</button>`);
     if (k === 'shows' && i.dropped) acts.push(`<button class="b p" data-act="resume|${u}">Pick it back up</button>`);
+    if (i.newSeasons) acts.push(`<button class="b p" data-act="next|${u}">▶ Watch season ${i.seasons + 1}</button>`, `<button class="b" data-act="leave|${u}">Leave it finished</button>`);
     if (k === 'shows' && i.done) acts.push(`<button class="b" data-act="unwatch|${u}">Not finished after all</button>`);
     if (k === 'shows' && (i.watching || i.done || i.dropped)) acts.push(`<button class="b" data-act="unstart|${u}">↩ Move it back to the watchlist</button>`);
     if (k === 'holiday' && i.thisSeason) acts.push(`<button class="b" data-act="unseason|${u}">Not watched this ${esc(this._t.season)}</button>`);

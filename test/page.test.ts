@@ -193,3 +193,22 @@ test('Undo says so when the other person changed it meanwhile, and leaves it alo
   assert.match(said.at(-1)!, /^Couldn’t undo: .*changed since/);
   assert.deepEqual(entry(id).ratings, { Ben: 5 }); assert.deepEqual(entry(id).watched, ['2026-12-20']);
 });
+
+test('a finished show with a new season: a tap puts it back to watching, with the seasons we saw and when', async () => {
+  const id = add('shows', { watched: ['2026-05-05'] }), title = entry(id).titleId;
+  ops.patch(as(ann), id, { seasons: 3, logSet: { 1: '2026-01-01' } });
+  db.prepare('UPDATE title SET seasons = 4 WHERE id = ?').run(title);
+  const p = page('shows', id), list = () => p.el.showsHTML(p.el.model()).join('');
+  for (const k of ['_views', '_open', '_people']) p.el[k] ??= k === '_open' ? new Set() : ['Ann', 'Ben'];
+  assert.match(p.el.itemHTML(p.el.model()[0]), /3 seasons<\/span>.*Season 4 is out/);
+  assert.match(list(), /New season out/);
+  p.el.hideToast = () => {};
+  await p.tap('leave'); p.look();
+  assert.doesNotMatch(list(), /New season out|is out/);
+  await p.el.undo(); p.look();
+  await p.tap('next'); p.look();
+  assert.deepEqual([entry(id).log, entry(id).watched, entry(id).seasons], [{ 1: '2026-01-01', 2: '', 3: '2026-05-05' }, [], 4]);
+  assert.match(list(), /Watching now/);
+  await p.tap('season'); await p.date('2026-12-20'); p.look();
+  assert.deepEqual([entry(id).watched, entry(id).seasons, entry(id).newSeasons], [['2026-12-20'], 4, 0]);
+});
