@@ -33,12 +33,12 @@ export interface Entry {
 
 interface Row {
   id: number; list: ListId; title_id: number; name: string; kind: string; tmdb_id: number | null; poster: string | null;
-  year: number | null; runtime: number | null; seasons: number | null; whole_seasons: number | null; skip_seasons: number | null; owner: string | null; rec: string | null;
+  year: number | null; runtime: number | null; seasons: number | null; tmdb_seasons: number | null; whole_seasons: number | null; skip_seasons: number | null; owner: string | null; rec: string | null;
   added_on: string | null; added_by: string | null; started_on: string | null; progress: string | null; dropped: number;
   dropped_on: string | null; note: string | null; pos: number;
 }
 
-const SELECT = `SELECT e.id, e.list, e.title_id, t.name, t.kind, t.tmdb_id, t.poster, t.year, t.runtime, t.seasons,
+const SELECT = `SELECT e.id, e.list, e.title_id, t.name, t.kind, t.tmdb_id, t.poster, t.year, t.runtime, t.seasons, t.tmdb_seasons,
     o.name AS owner, r.name AS rec, e.added_on, ab.name AS added_by, e.started_on, e.progress, e.dropped, e.dropped_on,
     e.note, e.pos, e.whole_seasons, e.skip_seasons
   FROM entry e JOIN title t ON t.id = e.title_id
@@ -69,7 +69,7 @@ function build(db: DB, rows: Row[]): Entry[] {
     const w = watches.get(r.id) || [];
     const rs = ratings.get(r.id) || [];
     const perPerson = !r.owner && !HOLIDAY.has(r.list);
-    const whole = w.length && !r.dropped ? r.whole_seasons : null, total = r.seasons || 0;
+    const whole = w.length && !r.dropped ? r.whole_seasons : null, out = r.tmdb_seasons || 0;
     const own = rs.find((x) => (r.owner ? x.who === r.owner : x.who === null));
     return {
       id: r.id,
@@ -80,8 +80,8 @@ function build(db: DB, rows: Row[]): Entry[] {
       poster: r.poster || '',
       year: r.year ? String(r.year) : '',
       runtime: r.runtime || 0,
-      seasons: whole ?? total,
-      newSeasons: whole && total > whole && total > (r.skip_seasons || 0) ? total : 0,
+      seasons: whole ?? r.seasons ?? 0,
+      newSeasons: whole && out > whole && out > (r.skip_seasons || 0) ? out : 0,
       from: r.rec || '',
       to: r.owner || '',
       added: r.added_on || '',

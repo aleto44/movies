@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS title (
   poster         TEXT,                 -- TMDB image path, /abc.jpg
   runtime        INTEGER,              -- minutes; a show's is one typical episode
   seasons        INTEGER,              -- shows: how many it has (that are out); can be changed by hand
-  tmdb_seasons   INTEGER,              -- shows: how many were out by TMDB, last time we looked: a new one raises seasons
+  tmdb_seasons   INTEGER,              -- shows: how many were out by TMDB, last time we looked (not to be changed by hand)
   seasons_at     TEXT,                 -- shows: when we last looked
   overview       TEXT,
   language       TEXT,
@@ -223,9 +223,9 @@ function migrate(db: DB): void {
     add('title', 'seasons_at', 'TEXT');
     add('entry', 'whole_seasons', 'INTEGER');
     add('entry', 'skip_seasons', 'INTEGER');
-    for (const e of db.prepare("SELECT id FROM entry WHERE list = 'shows'").all() as { id: number }[]) noteWhole(db, e.id);
     db.exec('PRAGMA user_version = 4');
   });
+  noteWhole(db); // also after an older version of the app ran for a while
 }
 function migrate2(db: DB): void {
   const has = (t: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
@@ -252,13 +252,16 @@ function migrate2(db: DB): void {
   });
 }
 
-// A show just finished remembers how many seasons that was; one that's no longer finished forgets it. Call it after
-// adding or removing watches.
-export function noteWhole(db: DB, entryId: number): void {
-  db.prepare(`UPDATE entry SET
-      whole_seasons = CASE WHEN done THEN IFNULL(whole_seasons, (SELECT seasons FROM title WHERE id = title_id)) END,
-      skip_seasons = CASE WHEN done THEN skip_seasons END
-    FROM (SELECT EXISTS (SELECT 1 FROM watch WHERE entry_id = ?) AS done) WHERE id = ? AND list = 'shows'`).run(entryId, entryId);
+// A show just finished remembers how many seasons that was: as many as were out, and at least the last one logged. One
+// that's no longer finished forgets it. Call it after changing watches or logged seasons (without an entry: for all).
+export function noteWhole(db: DB, entryId: number | null = null): void {
+  db.prepare(`UPDATE entry SET whole_seasons = n.whole, skip_seasons = IIF(n.done, skip_seasons, NULL)
+    FROM (SELECT id, done, IIF(done, NULLIF(MAX(IFNULL(whole, 0), last), 0), NULL) AS whole FROM (
+      SELECT e.id, EXISTS (SELECT 1 FROM watch WHERE entry_id = e.id) AS done,
+        IFNULL(e.whole_seasons, MIN(t.seasons, IFNULL(t.tmdb_seasons, t.seasons))) AS whole,
+        IFNULL((SELECT MAX(season) FROM season_done WHERE entry_id = e.id), 0) AS last
+      FROM entry e JOIN title t ON t.id = e.title_id WHERE e.list = 'shows' AND e.id = IFNULL(?, e.id))) AS n
+    WHERE entry.id = n.id AND (entry.whole_seasons IS NOT n.whole OR (NOT n.done AND entry.skip_seasons IS NOT NULL))`).run(entryId);
 }
 
 export function tx<T>(db: DB, fn: () => T): T {

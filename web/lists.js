@@ -758,13 +758,13 @@ class MvList extends HTMLElement {
       const all = it.seasons && n >= it.seasons;
       return this.askWhen(`When ${this.w.who === 'We' ? 'did we' : `did ${this.w.who}`} finish season ${n} of “${it.title}”?`, async (d, rp) => {
         await this.save(it, { logSet: { [n]: d || '' }, ...this.startedBy(uid, d), progress: '', dropped: '', ...(all ? this.finished(d) : {}), ...rp });
-        this.toast(all ? `Finished “${it.title}”, all ${it.seasons} seasons! 🎉` : `Finished season ${n}${it.seasons ? ` of ${it.seasons}` : ''} of “${it.title}” 📺`, true);
+        this.toast(all ? `Finished “${it.title}”, all ${Math.max(n, it.seasons)} seasons! 🎉` : `Finished season ${n}${it.seasons ? ` of ${it.seasons}` : ''} of “${it.title}” 📺`, true);
       }, all ? it : null);
     }
     if (a === 'rmseason') return this.save(it, { logDrop: [+x] });
     if (a === 'next') { // a finished show with a new season: back to watching, with the ones we'd seen done
       const seen = {};
-      for (let n = 1; n <= it.seasons; n++) if (it.log[n] === undefined) seen[n] = n === it.seasons ? it.last : '';
+      for (let n = 1; n <= it.seasons; n++) if (it.log[n] === undefined || (n === it.seasons && !it.log[n])) seen[n] = n === it.seasons ? it.last : '';
       await this.save(it, { watched: [], wq: false, logSet: seen });
       return this.toast(`“${it.title}” is under Watching now, for season ${it.seasons + 1} 📺`, true);
     }

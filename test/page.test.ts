@@ -197,7 +197,7 @@ test('Undo says so when the other person changed it meanwhile, and leaves it alo
 test('a finished show with a new season: a tap puts it back to watching, with the seasons we saw and when', async () => {
   const id = add('shows', { watched: ['2026-05-05'] }), title = entry(id).titleId;
   ops.patch(as(ann), id, { seasons: 3, logSet: { 1: '2026-01-01' } });
-  db.prepare('UPDATE title SET seasons = 4 WHERE id = ?').run(title);
+  db.prepare('UPDATE title SET seasons = 4, tmdb_seasons = 4 WHERE id = ?').run(title);
   const p = page('shows', id), list = () => p.el.showsHTML(p.el.model()).join('');
   for (const k of ['_views', '_open', '_people']) p.el[k] ??= k === '_open' ? new Set() : ['Ann', 'Ben'];
   assert.match(p.el.itemHTML(p.el.model()[0]), /3 seasons<\/span>.*Season 4 is out/);

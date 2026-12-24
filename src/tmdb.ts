@@ -300,7 +300,7 @@ function noteShow(db: DB, titleId: number): void {
 
 // How many seasons of a show are out: TMDB's own count includes ones that are only announced.
 export function seasonsOut(d: any, today = new Date().toISOString().slice(0, 10)): number {
-  return Math.max(0, ...(d.seasons || []).filter((s: any) => s.season_number > 0 && s.air_date && s.air_date <= today).map((s: any) => s.season_number));
+  return (d.seasons || []).filter((s: any) => s.season_number > 0 && s.air_date && s.air_date <= today).length;
 }
 
 // Looks up which shows on our lists have a new season, each about once a week, a few at a time. Only the count is
@@ -316,9 +316,10 @@ export async function checkSeasons(db: DB, tmdb: Tmdb, limit = 20): Promise<numb
       console.warn(`seasons of tv/${t.tmdb_id}: ${(e as Error).message}`);
       at -= SEASONS_TTL - 86400_000; // again tomorrow
     }
-    if (out) n += Number(db.prepare('UPDATE title SET seasons = ? WHERE id = ? AND ? > IFNULL(seasons, 0) AND ? > IFNULL(tmdb_seasons, 0)').run(out, t.id, out, out).changes);
-    noteShow(db, t.id);
+    noteShow(db, t.id); // what was finished until now
+    if (out) n += Number(db.prepare('UPDATE title SET seasons = MAX(IFNULL(seasons, 0), ?) WHERE id = ? AND ? > IFNULL(tmdb_seasons, IFNULL(seasons, 0))').run(out, t.id, out).changes);
     db.prepare('UPDATE title SET seasons_at = ?, tmdb_seasons = IFNULL(?, tmdb_seasons) WHERE id = ?').run(new Date(at).toISOString(), out || null, t.id);
+    noteShow(db, t.id); // and one whose count we didn't know
   });
   return n;
 }

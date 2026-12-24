@@ -159,3 +159,68 @@ test('a database from before gets its finished shows\' counts', () => {
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+const details = (id: number, seasons: number) => ({ type: 'tv', id, title: 'Show', original: '', year: '2010', poster: '', runtime: 0, seasons, overviewFull: '', genres: [], directors: [], cast: [], countries: [], language: '', score: 0, votes: 0 }) as any;
+
+test('undo still works when the details of a show just added come in meanwhile', () => {
+  const s = setup();
+  const { id, undo } = ops.create(s.as(s.ann), { list: 'shows', title: 'Show', tmdb: { type: 'tv', id: 77 }, wq: true });
+  upsertTitle(s.db, details(77, 2), 'Show');
+  assert.deepEqual(s.has(id), [2, 0]);
+  ops.undo(s.db, undo);
+  assert.equal(getEntry(s.db, id), undefined);
+});
+
+test('a season that was announced when we finished it is noticed once it is out, not before', async () => {
+  const s = setup(), x = s.add(3);
+  s.at[x.tid] = show(2, 1);
+  await checkSeasons(s.db, s.tmdb);
+  ops.patch(s.as(s.ann), x.id, { watched: ['2026-05-05'] });
+  assert.deepEqual(s.has(x.id), [2, 0]);
+  s.at[x.tid] = show(3);
+  s.later(); assert.equal(await checkSeasons(s.db, s.tmdb), 1);
+  assert.deepEqual(s.has(x.id), [2, 3]);
+});
+
+test('a season we logged ourselves before TMDB was asked is not news', async () => {
+  const s = setup(), x = s.add(2, {}, { logSet: { 1: '', 2: '' } });
+  ops.patch(s.as(s.ann), x.id, { logSet: { 3: '2026-12-20' }, watched: ['2026-12-20'] });
+  s.at[x.tid] = show(3);
+  await checkSeasons(s.db, s.tmdb);
+  assert.deepEqual(s.has(x.id), [3, 0]);
+  // Two people's copies becoming one: the seasons one of them logged count.
+  const y = s.add(2, { to: 'Ann' }, { wq: true });
+  const bens = ops.create(s.as(s.ben), { list: 'shows', title: 'x', tmdb: { type: 'tv', id: y.tid }, to: 'Ben' }).id;
+  ops.patch(s.as(s.ben), bens, { logSet: { 1: '', 2: '', 3: '' }, wq: true });
+  s.at[y.tid] = show(3);
+  await checkSeasons(s.db, s.tmdb);
+  assert.deepEqual([s.has(y.id), s.has(bens)], [[2, 3], [3, 0]]);
+  ops.move(s.as(s.ann), y.id, 'us');
+  assert.deepEqual(s.has(y.id), [3, 0]);
+});
+
+test('the count on a finished show, changed by hand, is about that one only while there is more', async () => {
+  const s = setup();
+  const us = s.add(2, {}, { watched: ['2026-02-02'] });
+  ops.move(s.as(s.ann), us.id, 'Ann');
+  const [a, b] = (s.db.prepare('SELECT id FROM entry ORDER BY id').all() as { id: number }[]).map((e) => e.id);
+  s.at[us.tid] = show(5);
+  await checkSeasons(s.db, s.tmdb);
+  ops.patch(s.as(s.ann), a, { seasons: 3 });
+  assert.deepEqual([s.has(a), s.has(b)], [[3, 5], [2, 5]]);
+  ops.patch(s.as(s.ann), a, { seasons: 5 });
+  assert.deepEqual([s.has(a), s.has(b)], [[5, 0], [2, 5]]);
+});
+
+test('an older version of the app ran for a while: finished shows get their count at the next start', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'movies-'));
+  try {
+    const db = open(dir);
+    db.exec(`INSERT INTO title (id, kind, tmdb_id, name, seasons, tmdb_seasons) VALUES (1, 'tv', 1, 'A', 4, 4);
+      INSERT INTO entry (id, list, title_id) VALUES (1, 'shows', 1); INSERT INTO watch (entry_id) VALUES (1)`);
+    db.close();
+    const again = open(dir);
+    assert.equal((again.prepare('SELECT whole_seasons AS n FROM entry').get() as { n: number }).n, 4);
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

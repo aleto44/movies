@@ -46,6 +46,8 @@ function snap(db: DB, ids: number[]): Snap {
 function nowAt(db: DB, s: Snap): string {
   const { rows } = snap(db, [...s.ids, ...s.created]);
   const titles = [...new Set([...s.rows.entry, ...rows.entry].map((e) => (e as { title_id: number }).title_id))];
+  // How many seasons it had is worked out by the app, maybe after the change (a new title's details come in later).
+  rows.entry = rows.entry.map((e) => ({ ...(e as object), whole_seasons: undefined }));
   return JSON.stringify([rows, db.prepare(`SELECT id FROM entry WHERE title_id IN (${titles.join(',')}) ORDER BY id`).all(),
     (s.rows.title as { id: number }[]).map((t) => db.prepare('SELECT name, seasons FROM title WHERE id = ?').get(t.id))]);
 }
@@ -76,6 +78,7 @@ export function undo(db: DB, token: string): number[] {
         if (taken && table === 'watch') newId.set(old.id, id);
       }
     }
+    for (const id of s.ids) noteWhole(db, id);
     for (const m of s.rows.discover_mark as Record<string, any>[]) {
       db.prepare('UPDATE discover_mark SET entry_id = ?, watch_id = ?, added_seasons = ? WHERE person_id = ? AND kind = ? AND tmdb_id = ?')
         .run(m.entry_id, newId.get(m.watch_id) ?? m.watch_id, m.added_seasons, m.person_id, m.kind, m.tmdb_id);
@@ -172,6 +175,7 @@ function carry(db: DB, from: number, to: number, personId: number | null): void 
     AND NOT EXISTS (SELECT 1 FROM comment x WHERE x.entry_id = ? AND x.author = c.author AND x.at = c.at AND x.body = c.body) ORDER BY id`).run(to, from, to);
   db.prepare(`UPDATE entry SET note = IFNULL(entry.note, f.note), started_on = IFNULL(entry.started_on, f.started_on), progress = IFNULL(entry.progress, f.progress)
     FROM (SELECT note, started_on, progress FROM entry WHERE id = ?) AS f WHERE entry.id = ?`).run(from, to);
+  noteWhole(db, to);
   touch(db, to);
 }
 function copyWatches(db: DB, from: number, to: number): void {
@@ -296,9 +300,14 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
       const name = String(p.title).trim().slice(0, 200);
       if (name) db.prepare('UPDATE title SET name = ? WHERE id = ?').run(name, e.title_id);
     }
-    if (p.seasons !== undefined) db.prepare('UPDATE title SET seasons = ? WHERE id = ?').run(Math.max(0, Math.min(99, Math.round(+p.seasons || 0))) || null, e.title_id);
-    if (p.seasons !== undefined) { db.prepare('UPDATE entry SET whole_seasons = NULL WHERE id = ?').run(id); noteWhole(db, id); }
-    if (p.skipSeasons) db.prepare('UPDATE entry SET skip_seasons = (SELECT seasons FROM title WHERE id = title_id) WHERE id = ?').run(id);
+    if (p.seasons !== undefined) {
+      const n = Math.max(0, Math.min(99, Math.round(+p.seasons || 0))) || null;
+      const at = db.prepare('SELECT whole_seasons AS whole, seasons FROM entry JOIN title ON title.id = title_id WHERE entry.id = ?').get(id) as { whole: number | null; seasons: number | null };
+      // On a finished show with newer seasons it's about how many we've seen; else about how many it has, for everyone.
+      if (at.whole === null || at.whole >= (at.seasons || 0) || (n || 0) > (at.seasons || 0)) db.prepare('UPDATE title SET seasons = ? WHERE id = ?').run(n, e.title_id);
+      db.prepare('UPDATE entry SET whole_seasons = ? WHERE id = ? AND EXISTS (SELECT 1 FROM watch WHERE entry_id = entry.id)').run(n, id);
+    }
+    if (p.skipSeasons) db.prepare('UPDATE entry SET skip_seasons = (SELECT tmdb_seasons FROM title WHERE id = title_id) WHERE id = ?').run(id);
     if (p.added !== undefined && ISO.test(p.added)) db.prepare('UPDATE entry SET added_on = ? WHERE id = ?').run(p.added, id);
     if (p.started !== undefined) db.prepare('UPDATE entry SET started_on = ? WHERE id = ?').run(ISO.test(p.started) ? p.started : null, id);
     if (p.progress !== undefined) db.prepare('UPDATE entry SET progress = ? WHERE id = ?').run(String(p.progress).slice(0, 100) || null, id);
@@ -327,6 +336,7 @@ export function patch(c: Ctx, id: number, p: Patch): { undo: string } {
       if (k >= 1 && k <= 99) db.prepare(`INSERT INTO season_done (entry_id, season, finished_on) VALUES (?, ?, ?)
         ON CONFLICT (entry_id, season) DO UPDATE SET finished_on = IFNULL(excluded.finished_on, finished_on)`).run(id, k, ISO.test(d) ? d : null);
     }
+    noteWhole(db, id);
     applyRatings(db, c.me, e, p);
     if (togetherWatch && isDone(db, id)) absorb(db, id);
     touch(db, id);
@@ -557,7 +567,8 @@ export function deleteComment(c: Ctx, commentId: number): { undo: string } {
 export function relink(db: DB, id: number, titleId: number): void {
   tx(db, () => {
     const e = raw(db, id);
-    db.prepare('UPDATE entry SET title_id = ? WHERE id = ?').run(titleId, id);
+    if (e.title_id !== titleId) db.prepare('UPDATE entry SET title_id = ?, whole_seasons = NULL, skip_seasons = NULL WHERE id = ?').run(titleId, id);
+    noteWhole(db, id);
     const old = db.prepare('SELECT tmdb_id FROM title WHERE id = ?').get(e.title_id) as { tmdb_id: number | null };
     if (e.title_id !== titleId && !old.tmdb_id && !db.prepare('SELECT 1 FROM entry WHERE title_id = ?').get(e.title_id)) {
       db.prepare('DELETE FROM title WHERE id = ?').run(e.title_id);
