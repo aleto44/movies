@@ -655,7 +655,7 @@ class MvList extends HTMLElement {
   }
   openItem(uid) {
     this._open.add(uid); this._renderLists(true);
-    this.goTo(uid, 'nearest', 'start');
+    this.goTo(uid, true);
   }
   openFind(uid) {
     const it = this.find(uid); if (!it) return;
@@ -857,14 +857,18 @@ class MvList extends HTMLElement {
     this.light(uid); this._renderLists(true);
     this.goTo(uid);
   }
-  // Scrolls to a card: smoothly when it's near. Cards far off only have a guessed height until they're on screen
-  // (content-visibility), so for those it jumps, and aims again as the ones around it get their real one.
-  goTo(uid, near = 'center', block = 'center', tries = 5) {
+  // Scrolls to a card, below the tabs: to the middle, or (whole) just as far as it takes to show all of it, its top first.
+  // Smoothly when it's near. Cards far off only have a guessed height until they're on screen (content-visibility), so
+  // for those it jumps, and aims again as the ones around it get their real one.
+  goTo(uid, whole = false, tries = 5) {
     const el = this.shadowRoot.querySelector(`[data-uid="${CSS.escape(uid)}"]`); if (!el) return;
-    const far = Math.abs(el.getBoundingClientRect().top) > 2 * window.innerHeight;
-    if (tries === 5 && !far) return el.scrollIntoView({ behavior: 'smooth', block: near });
-    el.scrollIntoView({ behavior: 'instant', block });
-    if (tries > 1) requestAnimationFrame(() => this.goTo(uid, near, block, tries - 1));
+    el.style.contentVisibility = 'visible'; // its own real height, from here on
+    const { top, bottom, height } = el.getBoundingClientRect(), first = this.headerBottom() + 10, last = window.innerHeight - 10;
+    const toTop = top - first;
+    const by = !whole ? Math.min(toTop, top - (window.innerHeight - height) / 2) : toTop < 0 ? toTop : Math.max(0, Math.min(toTop, bottom - last));
+    const near = tries === 5 && Math.abs(by) < 2 * window.innerHeight;
+    window.scrollBy({ top: by, behavior: near ? 'smooth' : 'instant' });
+    if (!near && tries > 1) requestAnimationFrame(() => this.goTo(uid, whole, tries - 1));
   }
   // Lights a card up for a few seconds. Not part of the card's HTML: showLit() puts it on after each redraw.
   light(uid) {
