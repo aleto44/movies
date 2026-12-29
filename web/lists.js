@@ -133,6 +133,8 @@ const STYLE = `
   .month { font-size: 13px; font-weight: 700; color: var(--fg2); text-transform: uppercase; letter-spacing: .08em; margin: 16px 8px 8px; display: flex; gap: 8px; }
   .month::after { content: ''; flex: 1; height: 1px; background: var(--line); align-self: center; }
 
+  /* Cards off screen aren't laid out or painted until they're near: with 800 of them that was most of the wait when switching lists. */
+  .item { content-visibility: auto; contain-intrinsic-height: auto 105px; }
   .item { scroll-margin-top: calc(env(safe-area-inset-top) + 84px); border-radius: 20px; background: var(--card-bg); border: 1px solid var(--line); margin-bottom: 8px; overflow: hidden;
     box-shadow: var(--ha-card-box-shadow, none); transition: box-shadow .3s, border-color .3s; }
   .item.hl { border-color: var(--b); box-shadow: 0 0 0 3px color-mix(in srgb, var(--b) 45%, transparent); animation: glow 1.2s ease 2; }
@@ -653,7 +655,7 @@ class MvList extends HTMLElement {
   }
   openItem(uid) {
     this._open.add(uid); this._renderLists(true);
-    this.shadowRoot.querySelector(`[data-uid="${CSS.escape(uid)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    this.goTo(uid, 'nearest', 'start');
   }
   openFind(uid) {
     const it = this.find(uid); if (!it) return;
@@ -853,8 +855,16 @@ class MvList extends HTMLElement {
   }
   highlight(uid) {
     this.light(uid); this._renderLists(true);
-    const el = this.shadowRoot.querySelector(`[data-uid="${CSS.escape(uid)}"]`);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    this.goTo(uid);
+  }
+  // Scrolls to a card: smoothly when it's near. Cards far off only have a guessed height until they're on screen
+  // (content-visibility), so for those it jumps, and aims again as the ones around it get their real one.
+  goTo(uid, near = 'center', block = 'center', tries = 5) {
+    const el = this.shadowRoot.querySelector(`[data-uid="${CSS.escape(uid)}"]`); if (!el) return;
+    const far = Math.abs(el.getBoundingClientRect().top) > 2 * window.innerHeight;
+    if (tries === 5 && !far) return el.scrollIntoView({ behavior: 'smooth', block: near });
+    el.scrollIntoView({ behavior: 'instant', block });
+    if (tries > 1) requestAnimationFrame(() => this.goTo(uid, near, block, tries - 1));
   }
   // Lights a card up for a few seconds. Not part of the card's HTML: showLit() puts it on after each redraw.
   light(uid) {
