@@ -40,7 +40,7 @@ function page(list: ListId, id: number) {
   const look = () => { el._items = [getEntry(db, id)]; };
   look();
   return { el, look, tap: (a: string, x?: string) => el.act(a, String(id), x, {}), star: (k: number, who = '') => el.act('wrate', String(k), who),
-    mode: (m: string) => el.act('wmode', m), date: async (d: string) => { if (d) el.$('wd').value = d; await el.act('when', d ? 'pick' : 'none'); } };
+    mode: (m: string) => el.act('wmode', m), date: async (d: string) => { if (d) el.$('wd').value = d; else await el.act('when', 'none'); await el.act('when', 'save'); } };
 }
 let n = 0;
 const add = (list: ListId, x: Partial<ops.NewEntry> = {}) => ops.create(as(ann), { list, title: `Title ${++n}`, ...x }).id;
@@ -61,6 +61,27 @@ test('my stars leave the other person’s alone, tapped on the card or in the da
   await q.date('2026-12-20');
   assert.deepEqual(entry(sheet).ratings, { Ann: 3, Ben: 4.5 });
   assert.deepEqual(entry(sheet).watched, ['2026-12-20']);
+});
+
+test('the date sheet: today unless changed, nothing saved before Save, and “I don’t remember” can be taken back', async () => {
+  const id = add('movies'), p = page('movies', id);
+  await p.tap('toggle');
+  p.star(4, 'Ann');
+  await p.el.act('when', 'none'); await p.el.act('when', 'none');
+  assert.ok(!entry(id).wq); assert.deepEqual(entry(id).watched, []); assert.deepEqual(entry(id).ratings, {});
+  for (const bad of ['', '9999-01-01', '0002-12-25']) {
+    p.el.$('wd').value = bad;
+    await p.el.act('when', 'save');
+    assert.deepEqual(entry(id).watched, [], `“${bad}” saves nothing`);
+  }
+  p.el.$('wd').value = p.el.today();
+  await p.el.act('when', 'save');
+  assert.deepEqual(entry(id).watched, [p.el.today()]); assert.deepEqual(entry(id).ratings, { Ann: 4 });
+
+  const other = add('movies'), q = page('movies', other);
+  await q.tap('toggle'); await q.el.act('when', 'none'); q.el.$('when').hidden = true; // closed without saving
+  await q.tap('toggle'); await q.el.act('when', 'save');
+  assert.deepEqual(entry(other).watched, [q.el.today()]);
 });
 
 test('switching the date sheet to “Just me” and back forgets the stars tapped before', async () => {
@@ -86,6 +107,7 @@ test('“Just me” keeps the stars the other person gave while the sheet was op
 
 test('a holiday tick, “watched it again” and removing a date keep dates the other person added meanwhile', async () => {
   const id = add('christmas', { watched: ['2024-12-24'] }), p = page('christmas', id), year = String(p.el.season);
+  p.el.today = () => `${year}-12-31`;
   await p.tap('toggle');
   byBen(id, { watched: ['2023-12-25', '2024-12-24'] });
   await p.date('');

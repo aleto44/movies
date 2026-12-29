@@ -153,9 +153,9 @@ const STYLE = `
   .res b { font-size: 15px; color: var(--fg); } .res small { font-size: 12.5px; color: var(--fg2); }
   .res .ov { font-size: 12.5px; color: var(--fg2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .res.plain { font-weight: 650; color: var(--a); padding: 14px; }
-  .modal { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45); display: flex; align-items: flex-start; justify-content: center; padding: 40px 12px; }
+  .modal { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.45); display: flex; align-items: flex-start; justify-content: center; padding: calc(env(safe-area-inset-top) + 70px) 12px 40px; }
   .modal[hidden], .drop[hidden] { display: none; }
-  .sheet { width: 100%; max-width: 520px; max-height: calc(100vh - 80px); overflow: auto; background: var(--card-bg); border-radius: 22px; padding: 14px; }
+  .sheet { width: 100%; max-width: 520px; max-height: 100%; overflow: auto; background: var(--card-bg); border-radius: 22px; padding: 14px; }
   .sheet .mh { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; color: var(--fg); } .sheet .mh b { flex: 1; font-size: 16px; }
   .sheet input { width: 100%; padding: 11px 13px; border-radius: 13px; border: 1px solid var(--line); background: color-mix(in srgb, var(--fg) 4%, transparent); outline: none; margin-bottom: 8px; }
   .poster { width: 46px; height: 69px; border-radius: 9px; flex: none; display: grid; place-items: center; font-weight: 800; font-size: 23px; color: #fff;
@@ -171,7 +171,7 @@ const STYLE = `
   .where { display: flex; flex-direction: column; gap: 10px; } .b.wh { display: flex; align-items: center; gap: 12px; text-align: left; padding: 14px; width: 100%; }
   .b.wh .wi { font-size: 22px; width: 28px; text-align: center; } .b.wh b { display: block; font-size: 15.5px; } .b.wh small { display: block; opacity: .75; font-weight: 500; margin-top: 2px; }
   .sheet .acts { margin-top: 4px; } .wseg { display: flex; gap: 8px; margin: 0 0 12px; } .wseg .b { flex: 1; }
-  .rec.tog { font-weight: 650; } .det .unw { justify-self: start; margin-top: 4px; } #wr .f { margin: 2px 0 12px; display: flex; flex-direction: column; gap: 6px; } #wr label { font-size: 12px; font-weight: 700; color: var(--fg2); text-transform: uppercase; letter-spacing: .06em; } .sheet .wpick input { width: auto; margin: 0; } .wnone { width: 100%; }
+  .rec.tog { font-weight: 650; } .det .unw { justify-self: start; margin-top: 4px; } #wr .f { margin: 2px 0 12px; display: flex; flex-direction: column; gap: 6px; } #wr label { font-size: 12px; font-weight: 700; color: var(--fg2); text-transform: uppercase; letter-spacing: .06em; } .sheet .wpick input { width: auto; margin: 0; } .wsave { width: 100%; text-align: center; justify-content: center; padding: 14px; font-size: 16px; } #wd.off { opacity: .4; }
   .poster .by { position: absolute; top: -5px; left: -6px; z-index: 1; } .poster .by .av { width: 20px; height: 20px; font-size: 10.5px; box-shadow: 0 0 0 2px var(--card-bg); }
   .rec { display: inline-flex; align-items: center; gap: 4px; } .rec .av { width: 16px; height: 16px; font-size: 9.5px; }
   .cmts { display: grid; gap: 8px; }
@@ -396,10 +396,9 @@ class MvList extends HTMLElement {
         <input id="svq" placeholder="Search services…" autocomplete="off"><div class="svgrid" id="svlist"></div>
         <div class="credit">Where-to-watch data: JustWatch, via TMDB (US).</div></div></div>
       <div class="modal" id="when" hidden><div class="sheet"><div class="mh"><b id="wt"></b><button class="x" data-act="whenx|">✕</button></div>
+        <div class="wpick"><input type="date" id="wd" aria-label="Date"><button class="b" id="wn" data-act="when|none">I don’t remember</button></div>
         <div id="wr"></div>
-        <div class="acts"><button class="b p" data-act="when|today">Today</button><button class="b" data-act="when|yday">Yesterday</button></div>
-        <div class="wpick"><input type="date" id="wd"><button class="b" data-act="when|pick">Use this date</button></div>
-        <button class="b wnone" data-act="when|none">Date not recorded</button></div></div>
+        <button class="b p wsave" data-act="when|save">Save</button></div></div>
       <div class="modal" id="where" hidden><div class="sheet"><div class="mh"><b id="wht"></b><button class="x" data-act="wherex|">✕</button></div>
         <div class="where"><button class="b wh" data-act="where|list"><span class="wi">📋</span><span><b id="whl"></b><small id="whls"></small></span></button>
         <button class="b wh" data-act="where|seen"><span class="wi">✓</span><span><b id="whs"></b><small>Pick when, and rate it</small></span></button></div></div></div>
@@ -432,6 +431,7 @@ class MvList extends HTMLElement {
     this.$('mq').addEventListener('input', () => this.findSearch());
     this.$('svq').addEventListener('input', () => this.renderCatalog());
     this.$('svcm').addEventListener('click', (e) => { if (e.target.id === 'svcm') this.$('svcm').hidden = true; });
+    for (const ev of ['input', 'change', 'click']) this.$('wd').addEventListener(ev, () => this.noDate(false));
     this.$('when').addEventListener('click', (e) => { if (e.target.id === 'when') { this.$('when').hidden = true; this._whenCb = null; this._wr = null; } });
     this.$('where').addEventListener('click', (e) => { if (e.target.id === 'where') this.whereDone(null); });
     root.addEventListener('error', (e) => this.posterError(e.target), true);
@@ -595,9 +595,8 @@ class MvList extends HTMLElement {
       else this.toast(this.addedMsg(title), true);
     } catch (e) { this.toast(`Couldn’t add: ${e.message || e}`); }
   }
-  // Nothing gets a date by itself: marking something watched asks. "Date not recorded" leaves it without one.
-  // Given the item, the sheet also takes the rating then and there. Stars only count once a date
-  // button is tapped; the callback gets them as a save patch ({} when untouched). Only the people whose stars were
+  // Marking something watched asks when: today unless you change it, and "I don't remember" leaves it without a date.
+  // Given the item, the sheet also takes the rating then and there. Nothing counts until Save is tapped; the callback gets them as a save patch ({} when untouched). Only the people whose stars were
   // tapped go in it: the others' may have changed since the sheet opened.
   // split: a Together movie ticked in person p's list asks "Together" or "Just p".
   askWhen(title, cb, it, split) {
@@ -608,7 +607,15 @@ class MvList extends HTMLElement {
     const t = this.today();
     this.$('wt').textContent = title;
     this.$('wd').value = t; this.$('wd').max = t;
+    this.noDate(false);
     this.$('when').hidden = false;
+  }
+  // "I don't remember", on or off. Touching the date turns it off again (choosing the day already shown sends no change).
+  noDate(on) {
+    this._noDate = on;
+    this.$('wd').className = on ? 'off' : '';
+    this.$('wn').className = on ? 'b p' : 'b';
+    this.$('wn').ariaPressed = String(on);
   }
   renderWr() {
     const w = this._wr, el = this.$('wr');
@@ -634,11 +641,11 @@ class MvList extends HTMLElement {
     this.renderWr();
   }
   async whenPick(k) {
-    const t = this.today();
-    let d = '';
-    if (k === 'today') d = t;
-    else if (k === 'yday') { const [y, m, dd] = t.split('-').map(Number); d = new Date(Date.UTC(y, m - 1, dd - 1)).toISOString().slice(0, 10); }
-    else if (k === 'pick') { d = this.$('wd').value; if (!ISO.test(d)) return this.toast('Pick a date first'); }
+    if (k === 'none') return this.noDate(!this._noDate);
+    const d = this._noDate ? '' : this.$('wd').value;
+    if (!this._noDate && !ISO.test(d)) return this.toast('Pick a date, or tap “I don’t remember”');
+    if (d > this.today()) return this.toast('That date hasn’t happened yet');
+    if (d && d < '1900') return this.toast('Check the year');
     const cb = this._whenCb, w = this._wr; this._whenCb = null; this._wr = null;
     this.$('when').hidden = true;
     const rp = !w?.touched.size ? {} : w.per ? { ratings: Object.fromEntries([...w.touched].map((p) => [p, w.ratings[p]])) } : { rating: w.rating };
@@ -880,7 +887,7 @@ class MvList extends HTMLElement {
       this._renderLists();
     }).catch(() => keys.forEach((k) => this._asked.delete(k)));
   }
-  // Where an item streams: { ours: [providers we have], others: [streaming elsewhere], rent: bool } or null (not known).
+  // Where an item streams: { ours: [providers we have], others: [streaming elsewhere] } or null (not known).
   avail(i) {
     const p = i.tmdb && this._prov[i.tmdb];
     if (!p) return null;
@@ -890,7 +897,7 @@ class MvList extends HTMLElement {
       seen.add(n.canon); stream.push({ id, ...n, free: !p.flatrate.includes(id) });
     }
     const ours = stream.filter((x) => this._ours?.has(x.canon));
-    return { ours, others: stream.filter((x) => !this._ours?.has(x.canon)), rent: p.rent.length + p.buy.length > 0, p };
+    return { ours, others: stream.filter((x) => !this._ours?.has(x.canon)), p };
   }
   logo(x, cls = '', tap = true) {
     const act = tap ? ` data-act="app|${esc(x.canon || '')}|${esc(x.name)}"` : '';
@@ -902,9 +909,9 @@ class MvList extends HTMLElement {
   }
   svcRow(i) {
     const a = this.avail(i); if (!a) return '';
-    if (!this._ours?.size) return a.others.length ? `<div class="svc">${a.others.slice(0, 5).map((x) => this.logo(x)).join('')}</div>` : (a.rent ? '<div class="svc"><span class="nos">Rent/buy only</span></div>' : '');
+    if (!this._ours?.size) return a.others.length ? `<div class="svc">${a.others.slice(0, 5).map((x) => this.logo(x)).join('')}</div>` : '';
     if (a.ours.length) return `<div class="svc">${a.ours.map((x) => this.logo(x, 'our')).join('')}</div>`;
-    return `<div class="svc"><span class="nos">Not on your services${a.rent ? ' · rent/buy' : a.others.length ? '' : ''}</span></div>`;
+    return `<div class="svc"><span class="nos">Not on your services</span></div>`;
   }
   // "Only what we can stream": hides to-watch items we know aren't on our services (unknown ones stay).
   streamable(list) {
@@ -1309,8 +1316,8 @@ class MvList extends HTMLElement {
     if (av) {
       const grp = (label, xs) => (xs.length ? `<div class="wg"><small>${label}</small><div class="svc big">${xs.map((x) => this.logo(x, this._ours?.has(x.canon) ? 'our' : '')).join('')}</div></div>` : '');
       const names = (ids) => { const seen = new Set(); return ids.map((id) => this._pn[id]).filter((n) => n && !seen.has(n.canon) && seen.add(n.canon)); };
-      f.push(`<div class="f"><label>Where to watch (US)</label>${grp('Streaming', names(av.p.flatrate))}${grp('Free', names([...av.p.free, ...av.p.ads]))}${grp('Rent or buy', names([...av.p.rent, ...av.p.buy]))}
-        ${!av.p.flatrate.length && !av.p.free.length && !av.p.ads.length && !av.p.rent.length && !av.p.buy.length ? '<span class="nos">Not streaming anywhere in the US right now</span>' : ''}
+      f.push(`<div class="f"><label>Where to watch (US)</label>${grp('Streaming', names(av.p.flatrate))}${grp('Free', names([...av.p.free, ...av.p.ads]))}
+        ${!av.p.flatrate.length && !av.p.free.length && !av.p.ads.length ? '<span class="nos">Not streaming anywhere in the US right now</span>' : ''}
         ${av.p.link ? `<a class="wlink" href="${esc(av.p.link)}" target="_blank" rel="noopener">All options ↗</a>` : ''}</div>`);
     }
     f.push(`<div class="f"><label>Title</label><input data-f="title|${u}" value="${esc(i.title)}" maxlength="120"></div>`);

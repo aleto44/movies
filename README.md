@@ -27,7 +27,7 @@ phones, foldable on wide screens) has everything, including Discover, People and
   hidden, not deleted, and can be brought back); your streaming services; this phone's notifications.
 - Phone notifications (Web Push) for recommendations, comments and "you both want this". On an iPhone, add the app to
   the Home Screen first.
-- Where to watch in the US (JustWatch data via TMDB) filtered to your services, and tapping a service's logo opens
+- Where to stream in the US (JustWatch data via TMDB) filtered to your services, and tapping a service's logo opens
   its app on a Roku TV on the same network (optional, `ROKU_HOST`).
 
 ## Running it
